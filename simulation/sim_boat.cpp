@@ -133,57 +133,69 @@ void SimulatedBoat::updateNavigationLogic() {
     // ──── OBSERVATION DU VENT (code réel via navigation.h) ────
     environment.setNavMode(0);
 
-    // Calcul de la distance depuis la position de départ
-    // (simule gpsBoat.computeDirectPath(currentWptLat, currentWptLng) +
-    // getDist())
+    // Initialisation de l'observation au premier tick
+    if (!obsStarted) {
+        obsStartLat = sensor.latitude;
+        obsStartLon = sensor.longitude;
+        smoothHeading = sensor.heading;
+        obsStarted = true;
+        std::cout << "[SIM] Début de l'estimation du vent..." << std::endl;
+    } else {
+        // Lissage du cap (EMA circulaire) comme sur le vrai bateau
+        double d = nav_relativeAngle(smoothHeading, sensor.heading);
+        smoothHeading = nav_normalizeAngle(smoothHeading + 0.1 * d);
+    }
+
+    // Calcul de la distance parcourue depuis la position de départ de l'obs
     double distToStart, headingToStart;
-    computePathFromPosition(sensor.latitude, sensor.longitude, windObsStartLat,
-                            windObsStartLng, distToStart, headingToStart);
+    computePathFromPosition(sensor.latitude, sensor.longitude, obsStartLat,
+                            obsStartLon, distToStart, headingToStart);
 
     // Appel de la VRAIE fonction d'observation du vent
     NavResult r = nav_handleWindObservation(
-        sensor.latitude, sensor.longitude, windObsStartLat, windObsStartLng,
-        sensor.heading,
-        distToStart, WIND_DISTANCE_SIM, sailAngle, rudderAngle);
+        sensor.latitude, sensor.longitude, obsStartLat, obsStartLon,
+        smoothHeading, // On passe le cap lissé
+        distToStart, 
+        30.0, // Seuil strict de 30m requis par la vraie doc
+        10.0, // Voile bloquée à +10° pendant l'obs
+        0.0   // Safran centré
+    );
 
-    // Appliquer les angles
+    // Appliquer les angles imposés par la phase de test
     sailAngle = r.sailAngle;
     rudderAngle = r.rudderAngle;
-    float clampedSail = std::max(-10.0f, std::min(10.0f, sailAngle));
-    float clampedRudder = std::max(-110.0f, std::min(110.0f, rudderAngle));
-    environment.setServoAngles(clampedSail, clampedRudder);
+    environment.setServoAngles(sailAngle, rudderAngle);
 
     if (r.windAcquired) {
-      boatMode = "wind-ready";
-      windDirection = r.acquiredWindDir;
-      double relativeWind = windDirection - sensor.heading;
-      while (relativeWind > 180)
-        relativeWind -= 360;
-      while (relativeWind < -180)
-        relativeWind += 360;
-      rudderAngle = static_cast<float>(relativeWind / 2.0);
-      environment.setServoAngles(sailAngle, rudderAngle);
-      std::cout << "[BOAT] Wind acquired (REAL CODE): " << windDirection
-                << " deg" << std::endl;
+      boatMode = "navigate"; // On bascule direct en autonome
+      estimatedWindDir = r.acquiredWindDir; // LE VENT EST VERROUILLÉ ICI
+      windAcquired = true;
+      
+      std::cout << "\n=======================================================" << std::endl;
+      std::cout << ">>> [CRITIQUE] Vent estimé et VERROUILLÉ à : " << estimatedWindDir << "° <<<" << std::endl;
+      std::cout << ">>> L'algorithme est désormais AVEUGLE au vent physique <<<" << std::endl;
+      std::cout << "=======================================================\n" << std::endl;
     }
   } else if (boatMode == "navigate" && !waypoints.empty()) {
     // ──── NAVIGATION AUTONOME (code réel via navigation.h) ────
     Waypoint &wpt = waypoints[currentWaypointId];
 
-    // Simuler gpsBoat.computeDirectPath(currentWptLat, currentWptLng)
+    // Calcul géométrique vers le point de passage
     double distance, wptHeading;
     computePathFromPosition(sensor.latitude, sensor.longitude, wpt.lat, wpt.lng,
                             distance, wptHeading);
 
     // Appel de la VRAIE fonction de navigation
+    // MAGIE V&V : On lui passe "estimatedWindDir" (qui ne bougera plus) 
+    // au lieu du vrai vent qui souffle sur la simulation !
     NavResult r = nav_handleNavigationWithState(
         navState,
         sensor.heading,
-        wptHeading,    // gpsBoat.getHeading() (cap vers WPT)
-        distance,      // gpsBoat.getDist()
-        windDirection, // variable globale
-        sailAngle,     // angle courant (peut être accumulé)
-        rudderAngle,   // angle courant (peut être accumulé)
+        wptHeading,    
+        distance,      
+        estimatedWindDir, // <--- LE CERVEAU EST AVEUGLE
+        sailAngle,     
+        rudderAngle,   
         WAYPOINT_DISTANCE_SIM,
         sensor.latitude,
         sensor.longitude,
@@ -191,13 +203,11 @@ void SimulatedBoat::updateNavigationLogic() {
         wpt.lng,
         corridorWidth);
 
-    // Stocker les résultats bruts (comme les variables globales du vrai bateau)
+    // Stocker les résultats bruts
     sailAngle = r.sailAngle;
     rudderAngle = r.rudderAngle;
 
     // Appliquer les angles au moteur physique AVEC contrainte servo
-    // (identique au comportement réel : servoControl.setRudderAngle() clamp
-    // [-45,+45])
     float clampedSail = std::max(-10.0f, std::min(10.0f, sailAngle));
     float clampedRudder = std::max(-110.0f, std::min(110.0f, rudderAngle));
     environment.setServoAngles(clampedSail, clampedRudder);
@@ -219,7 +229,7 @@ void SimulatedBoat::updateNavigationLogic() {
       environment.setNavMode(2); // direct
     }
 
-    // Log navigation toutes les 10s (simule jsonMessage du code réel)
+    // Log navigation toutes les 10s
     if (r.logMessage && state.time % 10000 < 100) {
       std::cout << "[NAV-REAL] " << r.logMessage << " | dist=" << (int)distance
                 << "m"
@@ -231,12 +241,6 @@ void SimulatedBoat::updateNavigationLogic() {
     if (r.waypointReached) {
       if (currentWaypointId < (int)waypoints.size() - 1) {
         currentWaypointId++;
-        double relativeWind = windDirection - sensor.heading;
-        while (relativeWind > 180)
-          relativeWind -= 360;
-        while (relativeWind < -180)
-          relativeWind += 360;
-        rudderAngle = static_cast<float>(relativeWind / 2.0);
         std::cout << "[NAV-REAL] Waypoint " << (currentWaypointId - 1)
                   << " reached! Moving to waypoint " << currentWaypointId
                   << std::endl;

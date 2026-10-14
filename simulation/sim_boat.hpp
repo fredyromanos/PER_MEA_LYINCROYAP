@@ -123,6 +123,14 @@ private:
     double windChaos = 0.0;
     double targetWindDir = 0.0;
     unsigned long lastWindChangeTime = 0;
+
+    // Variables d'estimation pour accroitre le réalisme pendant la simulation (manque de capteur de vent)
+    double estimatedWindDir = 0.0;
+    bool windAcquired = false;
+    double obsStartLat = 0.0;
+    double obsStartLon = 0.0;
+    double smoothHeading = 0.0;
+    bool obsStarted = false;
 };
 
 #endif // SIM_BOAT_HPP
