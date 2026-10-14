@@ -1,0 +1,1655 @@
+
+
+========== FICHIER : IHM/app/static/map.js ==========
+
+console.log("map.js chargé");
+
+// ============================================================
+// Configuration
+// ============================================================
+
+const API_BASE = "/api";
+const DEFAULT_WAYPOINT_RADIUS_M = 5.0;
+
+const state = {
+    map: null,
+    waypoints: [],
+    waypointMarkers: [],
+    routeLine: null,
+    // Prédiction de trajectoire
+    showTrajectory: false,
+    trajectoryLine: null,
+    lastTelemetry: null      // {lat, lon, heading, wind, wpIndex}
+};
+
+
+// ============================================================
+// Initialisation générale
+// ============================================================
+
+document.addEventListener("DOMContentLoaded", () => {
+    console.log("DOM chargé");
+
+    initMap();
+    bindUiEvents();
+});
+
+
+// ============================================================
+// Initialisation carte Leaflet
+// ============================================================
+
+function initMap() {
+    const mapContainer = document.getElementById("map");
+
+    if (!mapContainer) {
+        console.error("Erreur : élément HTML #map introuvable.");
+        return;
+    }
+
+    if (typeof L === "undefined") {
+        console.error("Erreur : Leaflet n'est pas chargé.");
+        return;
+    }
+    
+
+    state.map = L.map("map").setView([48.360687, -4.565710], 17);
+    window.autoboatMap = state.map;
+
+    // Libère le coin sup. gauche pour la boussole de vent.
+    state.map.zoomControl.setPosition("topright");
+
+    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        maxZoom: 19,
+        attribution: "&copy; OpenStreetMap contributors"
+    }).addTo(state.map);
+
+    state.map.on("click", (event) => {
+        addWaypoint(
+            event.latlng.lat,
+            event.latlng.lng,
+            DEFAULT_WAYPOINT_RADIUS_M
+        );
+    });
+
+    console.log("Carte Leaflet initialisée");
+}
+
+
+// ============================================================
+// addEventListener sur les boutons HTML
+// ============================================================
+
+function bindUiEvents() {
+    const sendRouteBtn = document.getElementById("send-route-btn");
+    const clearRouteBtn = document.getElementById("clear-route-btn");
+
+    if (sendRouteBtn) {
+        sendRouteBtn.addEventListener("click", sendRouteToBoat);
+    } else {
+        console.warn("Bouton #send-route-btn introuvable.");
+    }
+
+    if (clearRouteBtn) {
+        clearRouteBtn.addEventListener("click", clearRoute);
+    } else {
+        console.warn("Bouton #clear-route-btn introuvable.");
+    }
+
+    const trajectoryBtn = document.getElementById("trajectoryButton");
+    if (trajectoryBtn) {
+        trajectoryBtn.addEventListener("click", () => {
+            setTrajectoryEnabled(!state.showTrajectory);
+            trajectoryBtn.classList.toggle("btn-primary", state.showTrajectory);
+        });
+    }
+
+    // Touche Échap → efface TOUS les waypoints sélectionnés.
+    document.addEventListener("keydown", (event) => {
+        if (event.key !== "Escape") {
+            return;
+        }
+        // Ne pas interférer avec une saisie en cours.
+        const tag = (document.activeElement && document.activeElement.tagName) || "";
+        if (tag === "INPUT" || tag === "TEXTAREA") {
+            return;
+        }
+        if (state.waypoints.length > 0) {
+            clearRoute();
+            console.log("Waypoints effacés (Échap)");
+        }
+    });
+
+    console.log("Événements UI connectés");
+}
+
+
+// ============================================================
+// Prédiction de trajectoire (réplique navigation.h via nav.js)
+// ============================================================
+
+function setTrajectoryEnabled(on) {
+    state.showTrajectory = on;
+    if (on) {
+        renderTrajectory();
+    } else {
+        clearTrajectory();
+    }
+}
+
+function clearTrajectory() {
+    if (state.trajectoryLine && state.map) {
+        state.map.removeLayer(state.trajectoryLine);
+    }
+    state.trajectoryLine = null;
+}
+
+// Appelée à chaque télémétrie depuis script.js.
+function feedTelemetry(lat, lon, heading, wind, wpIndex) {
+    state.lastTelemetry = { lat, lon, heading, wind, wpIndex };
+    if (state.showTrajectory) {
+        renderTrajectory();
+    }
+}
+
+function renderTrajectory() {
+    if (!state.map || !state.showTrajectory) {
+        return;
+    }
+    clearTrajectory();
+
+    const t = state.lastTelemetry;
+    if (!t || t.lat === undefined || (t.lat === 0 && t.lon === 0)) {
+        return;   // pas de position bateau
+    }
+    // Waypoint cible = waypoint courant (index "wc" de la télémétrie).
+    const idx = (typeof t.wpIndex === "number") ? t.wpIndex : 0;
+    if (!state.waypoints || idx < 0 || idx >= state.waypoints.length) {
+        return;   // pas de route chargée / index hors limites
+    }
+    if (typeof AutoBoatNav === "undefined") {
+        console.warn("nav.js non chargé.");
+        return;
+    }
+
+    const wp = state.waypoints[idx];
+    const path = AutoBoatNav.predictTrajectory(
+        t.lat, t.lon, t.heading, t.wind, wp.lat, wp.lon, wp.radius_m
+    );
+    if (!path || path.length < 2) {
+        return;
+    }
+
+    state.trajectoryLine = L.polyline(path, {
+        color: "#8e44ad",
+        weight: 3,
+        opacity: 0.85,
+        dashArray: "6, 6",
+        clickable: false
+    }).addTo(state.map);
+}
+
+
+// ============================================================
+// Gestion des waypoints
+// ============================================================
+
+function addWaypoint(lat, lon, radiusM = DEFAULT_WAYPOINT_RADIUS_M) {
+    const waypoint = {
+        lat: lat,
+        lon: lon,
+        radius_m: radiusM
+    };
+
+    state.waypoints.push(waypoint);
+
+    updateRouteDisplay();
+    updateWaypointList();
+
+    console.log("Waypoint ajouté :", waypoint);
+}
+
+
+function removeWaypoint(index) {
+    if (index < 0 || index >= state.waypoints.length) {
+        console.warn("Index waypoint invalide :", index);
+        return;
+    }
+
+    state.waypoints.splice(index, 1);
+
+    updateRouteDisplay();
+    updateWaypointList();
+}
+
+
+function clearRoute() {
+    state.waypoints = [];
+
+    clearMapRouteDisplay();
+    updateWaypointList();
+    clearTrajectory();   // la trajectoire prévue n'a plus de cible
+
+    console.log("Route effacée");
+}
+
+
+// ============================================================
+// Affichage carte
+// ============================================================
+
+function updateRouteDisplay() {
+    if (!state.map) {
+        console.error("Carte non initialisée.");
+        return;
+    }
+
+    clearMapRouteDisplay();
+
+    state.waypoints.forEach((waypoint, index) => {
+        const marker = L.marker([waypoint.lat, waypoint.lon])
+            .addTo(state.map)
+            .bindPopup(`
+                <strong>Waypoint ${index + 1}</strong><br>
+                Lat : ${waypoint.lat.toFixed(8)}<br>
+                Lon : ${waypoint.lon.toFixed(8)}<br>
+                Rayon : ${waypoint.radius_m.toFixed(1)} m
+            `);
+
+        state.waypointMarkers.push(marker);
+    });
+
+    if (state.waypoints.length >= 2) {
+        const coordinates = state.waypoints.map((wp) => [wp.lat, wp.lon]);
+
+        state.routeLine = L.polyline(coordinates, {
+            weight: 4
+        }).addTo(state.map);
+    }
+}
+
+
+function clearMapRouteDisplay() {
+    if (!state.map) {
+        return;
+    }
+
+    state.waypointMarkers.forEach((marker) => {
+        state.map.removeLayer(marker);
+    });
+
+    state.waypointMarkers = [];
+
+    if (state.routeLine !== null) {
+        state.map.removeLayer(state.routeLine);
+        state.routeLine = null;
+    }
+}
+
+
+// ============================================================
+// Liste HTML des waypoints
+// ============================================================
+
+function updateWaypointList() {
+    const list = document.getElementById("waypoints-list");
+
+    if (!list) {
+        return;
+    }
+
+    list.innerHTML = "";
+
+    state.waypoints.forEach((waypoint, index) => {
+        const item = document.createElement("li");
+
+        const text = document.createElement("span");
+        text.textContent =
+            `WP${index + 1}: ${waypoint.lat.toFixed(5)}, ${waypoint.lon.toFixed(5)}`;
+
+        const deleteButton = document.createElement("button");
+        deleteButton.textContent = "✖";
+        deleteButton.title = "Supprimer ce waypoint";
+        deleteButton.addEventListener("click", () => {
+            removeWaypoint(index);
+        });
+
+        item.appendChild(text);
+        item.appendChild(deleteButton);
+
+        list.appendChild(item);
+    });
+}
+
+
+// ============================================================
+// Communication backend
+// ============================================================
+
+async function sendRouteToBoat() {
+    if (state.waypoints.length === 0) {
+        alert("Aucun waypoint à envoyer.");
+        return;
+    }
+
+    try {
+        const response = await fetch(`${API_BASE}/send-route`, {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json"
+            },
+            body: JSON.stringify({
+                waypoints: state.waypoints
+            })
+        });
+
+        const result = await response.json();
+
+        if (!response.ok) {
+            console.error("Erreur backend :", result);
+            alert("Erreur lors de l'envoi de la route.");
+            return;
+        }
+
+        console.log("Route envoyée :", result);
+        alert("Route envoyée au bateau.");
+
+    } catch (error) {
+        console.error("Erreur réseau :", error);
+        alert("Impossible de contacter le serveur.");
+    }
+}
+
+
+async function startNavigation() {
+    try {
+        const response = await fetch(`${API_BASE}/navigate`, {
+            method: "GET"
+        });
+
+        const result = await response.json();
+
+        if (!response.ok) {
+            console.error("Erreur backend :", result);
+            alert("Erreur lors du démarrage de la navigation.");
+            return;
+        }
+
+        console.log("Navigation démarrée :", result);
+        alert("Navigation démarrée.");
+
+    } catch (error) {
+        console.error("Erreur réseau :", error);
+        alert("Impossible de démarrer la navigation.");
+    }
+}
+
+
+async function startSystem() {
+    try {
+        const response = await fetch(`${API_BASE}/start`, {
+            method: "POST"
+        });
+
+        const result = await response.json();
+
+        if (!response.ok) {
+            console.error("Erreur start :", result);
+            alert("Erreur lors du lancement système.");
+            return;
+        }
+
+        console.log("Start OK :", result);
+        alert("Système lancé.");
+
+    } catch (error) {
+        console.error("Erreur réseau :", error);
+        alert("Impossible de lancer le système.");
+    }
+}
+
+
+async function restartBoat() {
+    try {
+        const response = await fetch(`${API_BASE}/restart`, {
+            method: "GET"
+        });
+
+        const result = await response.json();
+
+        if (!response.ok) {
+            console.error("Erreur restart :", result);
+            alert("Erreur lors du redémarrage bateau.");
+            return;
+        }
+
+        console.log("Restart envoyé :", result);
+        alert("Commande restart envoyée.");
+
+    } catch (error) {
+        console.error("Erreur réseau :", error);
+        alert("Impossible de redémarrer le bateau.");
+    }
+}
+
+
+========== FICHIER : IHM/app/static/nav.js ==========
+
+// ============================================================
+//  nav.js — Réplique JS de navigation.h (firmware) + simulateur
+//  de trajectoire pour la prédiction affichée sur la carte.
+//
+//  La LOGIQUE DE NAVIGATION est portée à l'identique depuis
+//  main/src/navigation/navigation.h (ne pas diverger). Le seul
+//  ajout est un modèle cinématique simple (cap qui suit le
+//  gouvernail, vitesse constante) — le firmware ne définit pas
+//  la dynamique du bateau, donc le TRACÉ est approché même si la
+//  logique de barre/voile est exacte.
+// ============================================================
+
+(function (global) {
+    "use strict";
+
+    // --- Constantes (copiées de navigation.h) ---
+    const NAV_DIRECT_DEAD_ZONE_DEG         = 5.0;
+    const NAV_VDB_RUDDER_GAIN              = 0.8;
+    const NAV_DIRECT_RUDDER_GAIN           = 0.5;
+    const NAV_RUDDER_LIMIT_DEG             = 20.0;
+    const NAV_DEFAULT_CORRIDOR_HALF_WIDTH_M = 20.0;
+    const NAV_GEO_EPSILON_DEG              = 0.0000001;
+    const NAV_EARTH_RADIUS_M               = 6371000.0;
+    const NAV_UPWIND_FORBIDDEN_ANGLE_DEG   = 45.0;
+    const NAV_DOWNWIND_FORBIDDEN_ANGLE_DEG = 20.0;
+    const NAV_RUDDER_STEP_DEG              = 5.0;
+    const NAV_SAIL_RIGHT_DEG               = 10.0;
+    const NAV_SAIL_LEFT_DEG                = -10.0;
+    const DEG2RAD = Math.PI / 180.0;
+
+    // --- Paramètres du modèle cinématique (PROPRES au simulateur) ---
+    const SIM_STEP_M           = 2.5;    // distance parcourue par pas
+    const SIM_STEER_GAIN       = 0.45;   // cap (deg) gagné par degré de barre / pas
+    const SIM_MAX_TURN_PER_STEP = 12.0;  // virage max par pas (deg)
+    const SIM_MAX_STEPS        = 2500;
+    const SIM_MAX_PATH_M       = 4000.0;
+
+    // --- Helpers angulaires (navigation.h) ---
+    function relativeAngle(refDeg, targetDeg) {
+        let rel = targetDeg - refDeg;
+        if (rel > 180) rel -= 360;
+        else if (rel < -180) rel += 360;
+        return rel;
+    }
+    function sameSign(a, b) { return (a >= 0 && b >= 0) || (a < 0 && b < 0); }
+    function oppositeAngle(a) { const o = a + 180; return (o >= 360) ? o - 360 : o; }
+    function angleSide(a) { return a < 0 ? -1 : 1; }
+    function clampRudder(r) {
+        if (r > NAV_RUDDER_LIMIT_DEG) return NAV_RUDDER_LIMIT_DEG;
+        if (r < -NAV_RUDDER_LIMIT_DEG) return -NAV_RUDDER_LIMIT_DEG;
+        return r;
+    }
+    function normalizeAngle(a) {
+        while (a >= 360) a -= 360;
+        while (a < 0) a += 360;
+        return a;
+    }
+    function isBetweenOnShortestTurn(angleDeg, startDeg, endDeg) {
+        const turn = relativeAngle(startDeg, endDeg);
+        const from = relativeAngle(startDeg, angleDeg);
+        if (turn >= 0) return from > 0 && from < turn;
+        return from < 0 && from > turn;
+    }
+
+    // --- Géodésie (navigation.h + Navigator.cpp) ---
+    function gpsDeltaMeters(refLat, refLng, lat, lng) {
+        const latRad = refLat * DEG2RAD;
+        const northM = (lat - refLat) * NAV_EARTH_RADIUS_M * DEG2RAD;
+        const eastM  = (lng - refLng) * NAV_EARTH_RADIUS_M * Math.cos(latRad) * DEG2RAD;
+        return { eastM, northM };
+    }
+    function distanceM(lat1, lon1, lat2, lon2) {
+        const dLat = (lat2 - lat1) * DEG2RAD;
+        const dLon = (lon2 - lon1) * DEG2RAD;
+        const a = Math.sin(dLat / 2) ** 2 +
+                  Math.cos(lat1 * DEG2RAD) * Math.cos(lat2 * DEG2RAD) * Math.sin(dLon / 2) ** 2;
+        return NAV_EARTH_RADIUS_M * 2.0 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+    function bearingDeg(lat1, lon1, lat2, lon2) {
+        const dLon = (lon2 - lon1) * DEG2RAD;
+        const y = Math.sin(dLon) * Math.cos(lat2 * DEG2RAD);
+        const x = Math.cos(lat1 * DEG2RAD) * Math.sin(lat2 * DEG2RAD) -
+                  Math.sin(lat1 * DEG2RAD) * Math.cos(lat2 * DEG2RAD) * Math.cos(dLon);
+        return (Math.atan2(y, x) / DEG2RAD + 360.0) % 360.0;
+    }
+    // Avance d'une distance le long d'un cap (pour le modèle cinématique).
+    function destinationPoint(lat, lon, bearing, distM) {
+        const latRad = lat * DEG2RAD;
+        const northM = distM * Math.cos(bearing * DEG2RAD);
+        const eastM  = distM * Math.sin(bearing * DEG2RAD);
+        const newLat = lat + (northM / NAV_EARTH_RADIUS_M) / DEG2RAD;
+        const newLon = lon + (eastM / (NAV_EARTH_RADIUS_M * Math.cos(latRad))) / DEG2RAD;
+        return { lat: newLat, lon: newLon };
+    }
+
+    function crossTrackErrorMeters(sLat, sLng, eLat, eLng, bLat, bLng) {
+        const p = gpsDeltaMeters(sLat, sLng, eLat, eLng);
+        const b = gpsDeltaMeters(sLat, sLng, bLat, bLng);
+        const len = Math.sqrt(p.eastM * p.eastM + p.northM * p.northM);
+        if (len < 0.1) return 0.0;
+        return (p.northM * b.eastM - p.eastM * b.northM) / len;
+    }
+
+    function sideMovingTowardCrossTrack(sLat, sLng, eLat, eLng, axisDeg, safeAngleDeg,
+                                        desiredCrossTrackSign, fallbackSide) {
+        const p = gpsDeltaMeters(sLat, sLng, eLat, eLng);
+        const len = Math.sqrt(p.eastM * p.eastM + p.northM * p.northM);
+        if (len < 0.1) return fallbackSide;
+        const pEu = p.eastM / len, pNu = p.northM / len;
+        let bestSide = fallbackSide, bestScore = -1.0;
+        for (let side = -1; side <= 1; side += 2) {
+            const headRad = normalizeAngle(axisDeg + side * safeAngleDeg) * DEG2RAD;
+            const crossVel = pNu * Math.sin(headRad) - pEu * Math.cos(headRad);
+            const wantSign = (desiredCrossTrackSign > 0) ? (crossVel > 0) : (crossVel < 0);
+            if (wantSign) {
+                const score = Math.abs(crossVel);
+                if (score > bestScore) { bestScore = score; bestSide = side; }
+            }
+        }
+        return bestSide;
+    }
+
+    // --- État de navigation ---
+    function newState() {
+        return {
+            corridor: { initialized: false, startLatDeg: 0, startLngDeg: 0, targetLatDeg: 0, targetLngDeg: 0 },
+            upwindSide: 0,
+            downwindSide: 0,
+            empannagePhase: 0,           // 0=AUCUN,1=ALLER_UPWIND,2=CROISER,3=REVENIR_DOWNWIND
+            empannageTargetSide: 0
+        };
+    }
+    function resetCorridor(s) { s.corridor = { initialized: false, startLatDeg: 0, startLngDeg: 0, targetLatDeg: 0, targetLngDeg: 0 }; }
+    function resetState(s) {
+        resetCorridor(s);
+        s.upwindSide = 0; s.downwindSide = 0; s.empannagePhase = 0; s.empannageTargetSide = 0;
+    }
+    function hasCorridor(bLat, bLng, wLat, wLng, halfW) {
+        return halfW > 0.0 &&
+            (Math.abs(wLat - bLat) > NAV_GEO_EPSILON_DEG || Math.abs(wLng - bLng) > NAV_GEO_EPSILON_DEG);
+    }
+    function updateCorridor(s, hc, bLat, bLng, wLat, wLng) {
+        if (!hc) { resetCorridor(s); return; }
+        const targetChanged =
+            Math.abs(wLat - s.corridor.targetLatDeg) > NAV_GEO_EPSILON_DEG ||
+            Math.abs(wLng - s.corridor.targetLngDeg) > NAV_GEO_EPSILON_DEG;
+        if (s.corridor.initialized && !targetChanged) return;
+        s.corridor = { initialized: true, startLatDeg: bLat, startLngDeg: bLng, targetLatDeg: wLat, targetLngDeg: wLng };
+        s.upwindSide = 0; s.downwindSide = 0; s.empannagePhase = 0; s.empannageTargetSide = 0;
+    }
+
+    function applyTargetHeading(r, boatHeading, targetHeading, relativeWind, rudderGain, mode, logMessage) {
+        const err = relativeAngle(boatHeading, targetHeading);
+        r.sailAngle = (relativeWind < 0) ? NAV_SAIL_LEFT_DEG : NAV_SAIL_RIGHT_DEG;
+        r.rudderAngle = clampRudder(-err * rudderGain);
+        r.mode = mode;
+        r.logMessage = logMessage;
+    }
+
+    function corridorSide(s, bLat, bLng, halfW, axisDeg, safeAngleDeg, currentSide) {
+        if (!s.corridor.initialized) return currentSide;
+        const cte = crossTrackErrorMeters(s.corridor.startLatDeg, s.corridor.startLngDeg,
+            s.corridor.targetLatDeg, s.corridor.targetLngDeg, bLat, bLng);
+        if (cte > halfW)
+            return sideMovingTowardCrossTrack(s.corridor.startLatDeg, s.corridor.startLngDeg,
+                s.corridor.targetLatDeg, s.corridor.targetLngDeg, axisDeg, safeAngleDeg, -1, currentSide);
+        if (cte < -halfW)
+            return sideMovingTowardCrossTrack(s.corridor.startLatDeg, s.corridor.startLngDeg,
+                s.corridor.targetLatDeg, s.corridor.targetLngDeg, axisDeg, safeAngleDeg, 1, currentSide);
+        return currentSide;
+    }
+
+    function startAvoidEmpannage(r, s, boatHeading, windDir, relativeWind, targetSide, logMessage) {
+        s.empannageTargetSide = targetSide;
+        s.empannagePhase = 1; // ALLER_LIMITE_UPWIND
+        const targetHeading = normalizeAngle(windDir - s.downwindSide * NAV_UPWIND_FORBIDDEN_ANGLE_DEG);
+        applyTargetHeading(r, boatHeading, targetHeading, relativeWind, NAV_DIRECT_RUDDER_GAIN, "avoid-gybe", logMessage);
+    }
+
+    function handleEmpannageLoop(r, s, boatHeading, windDir, oppositeWind, relativeWind) {
+        let targetHeading;
+        let mode = "avoid-gybe";
+        let logMessage = "Avoid empannage: loop around through upwind";
+        if (s.empannagePhase === 1) {
+            targetHeading = normalizeAngle(windDir - s.downwindSide * NAV_UPWIND_FORBIDDEN_ANGLE_DEG);
+            if (Math.abs(relativeAngle(boatHeading, targetHeading)) < 10.0) s.empannagePhase = 2;
+        } else if (s.empannagePhase === 2) {
+            targetHeading = normalizeAngle(windDir + s.downwindSide * NAV_UPWIND_FORBIDDEN_ANGLE_DEG);
+            mode = "vdb";
+            logMessage = "VDB: downwind loop crosses upwind axis";
+            if (angleSide(relativeAngle(windDir, boatHeading)) === s.downwindSide) {
+                s.downwindSide = s.empannageTargetSide;
+                s.empannagePhase = 3;
+            }
+        } else {
+            targetHeading = normalizeAngle(oppositeWind + s.empannageTargetSide * NAV_DOWNWIND_FORBIDDEN_ANGLE_DEG);
+            if (angleSide(relativeAngle(oppositeWind, boatHeading)) === s.empannageTargetSide) {
+                s.downwindSide = s.empannageTargetSide;
+                s.empannagePhase = 0;
+            }
+        }
+        applyTargetHeading(r, boatHeading, targetHeading, relativeWind, NAV_DIRECT_RUDDER_GAIN, mode, logMessage);
+    }
+
+    function handleForbiddenZone(r, s, boatHeading, bLat, bLng, windAxisDeg, relativeWind, hc, halfW, upwind) {
+        const sideKey = upwind ? "upwindSide" : "downwindSide";
+        const forbiddenAngle = upwind ? NAV_UPWIND_FORBIDDEN_ANGLE_DEG : NAV_DOWNWIND_FORBIDDEN_ANGLE_DEG;
+        const gain = upwind ? NAV_VDB_RUDDER_GAIN : NAV_DIRECT_RUDDER_GAIN;
+        const mode = upwind ? "upwind-zigzag" : "downwind-zigzag";
+        const logMessage = upwind ? "Waypoint in upwind forbidden zone" : "Waypoint in downwind forbidden zone";
+        if (s[sideKey] === 0)
+            s[sideKey] = angleSide(relativeAngle(windAxisDeg, boatHeading));
+        if (hc)
+            s[sideKey] = corridorSide(s, bLat, bLng, halfW, windAxisDeg, forbiddenAngle, s[sideKey]);
+        const targetHeading = normalizeAngle(windAxisDeg + s[sideKey] * forbiddenAngle);
+        applyTargetHeading(r, boatHeading, targetHeading, relativeWind, gain, mode, logMessage);
+    }
+
+    function handleDownwindZigzag(r, s, boatHeading, bLat, bLng, windDir, oppositeWind, relativeWind, hc, halfW) {
+        if (s.downwindSide === 0)
+            s.downwindSide = angleSide(relativeAngle(oppositeWind, boatHeading));
+        let desiredSide = s.downwindSide;
+        if (hc)
+            desiredSide = corridorSide(s, bLat, bLng, halfW, oppositeWind, NAV_DOWNWIND_FORBIDDEN_ANGLE_DEG, s.downwindSide);
+        if (desiredSide !== s.downwindSide) {
+            startAvoidEmpannage(r, s, boatHeading, windDir, relativeWind, desiredSide,
+                "Avoid empannage: loop around through upwind");
+            return;
+        }
+        handleForbiddenZone(r, s, boatHeading, bLat, bLng, oppositeWind, relativeWind, false, halfW, false);
+    }
+
+    function handleLoferAbattre(r, relativeWind, currentRudderAngle, lofer) {
+        const windLeft = relativeWind < 0;
+        r.sailAngle = windLeft ? NAV_SAIL_LEFT_DEG : NAV_SAIL_RIGHT_DEG;
+        r.rudderAngle = currentRudderAngle + ((windLeft === lofer) ? NAV_RUDDER_STEP_DEG : -NAV_RUDDER_STEP_DEG);
+        r.mode = lofer ? "lofer" : "abattre";
+    }
+
+    // Coeur de l'algorithme — réplique de nav_handleNavigationWithState.
+    function handleNavigationWithState(state, boatHeading, wptHeading, wptDist, windDir,
+                                       currentSail, currentRudder, reachedDist,
+                                       bLat, bLng, wLat, wLng, halfW) {
+        const r = {
+            sailAngle: currentSail, rudderAngle: currentRudder,
+            mode: "direct", logMessage: "", waypointReached: false
+        };
+        if (wptDist <= reachedDist) {
+            r.waypointReached = true;
+            resetState(state);
+            return r;
+        }
+        const hc = hasCorridor(bLat, bLng, wLat, wLng, halfW);
+        updateCorridor(state, hc, bLat, bLng, wLat, wLng);
+
+        const oppositeWind = oppositeAngle(windDir);
+        const relativeWind = relativeAngle(boatHeading, windDir);
+        const relativeWpt  = relativeAngle(boatHeading, wptHeading);
+        const wpUp   = Math.abs(relativeAngle(windDir, wptHeading)) < NAV_UPWIND_FORBIDDEN_ANGLE_DEG;
+        const wpDown = Math.abs(relativeAngle(oppositeWind, wptHeading)) < NAV_DOWNWIND_FORBIDDEN_ANGLE_DEG;
+        const crossesUp   = isBetweenOnShortestTurn(windDir, boatHeading, wptHeading);
+        const crossesDown = isBetweenOnShortestTurn(oppositeWind, boatHeading, wptHeading);
+
+        if (state.empannagePhase !== 0) {
+            handleEmpannageLoop(r, state, boatHeading, windDir, oppositeWind, relativeWind);
+        } else if (wpUp || crossesUp) {
+            handleForbiddenZone(r, state, boatHeading, bLat, bLng, windDir, relativeWind, hc, halfW, true);
+        } else if (wpDown) {
+            handleDownwindZigzag(r, state, boatHeading, bLat, bLng, windDir, oppositeWind, relativeWind, hc, halfW);
+        } else if (crossesDown) {
+            if (state.downwindSide === 0)
+                state.downwindSide = angleSide(relativeAngle(oppositeWind, boatHeading));
+            startAvoidEmpannage(r, state, boatHeading, windDir, relativeWind, -state.downwindSide,
+                "Avoid empannage: direct path crosses downwind axis");
+        } else if (Math.abs(relativeWpt) <= NAV_DIRECT_DEAD_ZONE_DEG) {
+            r.sailAngle = (relativeWind < 0) ? NAV_SAIL_LEFT_DEG : NAV_SAIL_RIGHT_DEG;
+            r.rudderAngle = 0;
+            r.logMessage = "Direct: waypoint aligned";
+        } else {
+            handleLoferAbattre(r, relativeWind, currentRudder, sameSign(relativeWind, relativeWpt));
+        }
+        r.rudderAngle = clampRudder(r.rudderAngle);
+        return r;
+    }
+
+    // ============================================================
+    //  Simulateur de trajectoire
+    //  Renvoie un tableau [[lat,lon], ...] du bateau vers le waypoint.
+    //  windDir = direction D'OÙ VIENT le vent (convention firmware).
+    // ============================================================
+    function predictTrajectory(boatLat, boatLon, boatHeading, windDir, wpLat, wpLon, reachedDist) {
+        const rdist = (reachedDist && reachedDist > 0) ? reachedDist : 10.0;
+        const state = newState();
+        let lat = boatLat, lon = boatLon;
+        // Si le cap n'est pas connu (bateau à l'arrêt), on part vers le waypoint.
+        let heading = (boatHeading === null || boatHeading === undefined)
+            ? bearingDeg(lat, lon, wpLat, wpLon) : boatHeading;
+        let sail = NAV_SAIL_RIGHT_DEG;
+        let rudder = 0.0;
+
+        const path = [[lat, lon]];
+        let travelled = 0.0;
+
+        for (let i = 0; i < SIM_MAX_STEPS; i++) {
+            const dist = distanceM(lat, lon, wpLat, wpLon);
+            const brg  = bearingDeg(lat, lon, wpLat, wpLon);
+            const r = handleNavigationWithState(state, heading, brg, dist, windDir,
+                sail, rudder, rdist, lat, lon, wpLat, wpLon, NAV_DEFAULT_CORRIDOR_HALF_WIDTH_M);
+
+            if (r.waypointReached) { path.push([wpLat, wpLon]); break; }
+
+            // Persiste l'état d'angle comme le firmware (intégrateur lofer/abattre).
+            sail = r.sailAngle;
+            rudder = r.rudderAngle;
+
+            // Modèle cinématique : le cap suit le gouvernail.
+            let dH = -rudder * SIM_STEER_GAIN;
+            if (dH > SIM_MAX_TURN_PER_STEP) dH = SIM_MAX_TURN_PER_STEP;
+            if (dH < -SIM_MAX_TURN_PER_STEP) dH = -SIM_MAX_TURN_PER_STEP;
+            heading = normalizeAngle(heading + dH);
+
+            const next = destinationPoint(lat, lon, heading, SIM_STEP_M);
+            lat = next.lat; lon = next.lon;
+            travelled += SIM_STEP_M;
+            path.push([lat, lon]);
+
+            if (travelled > SIM_MAX_PATH_M) break;  // garde-fou (vent impossible, etc.)
+        }
+        return path;
+    }
+
+    global.AutoBoatNav = { predictTrajectory, bearingDeg, distanceM };
+})(window);
+
+
+========== FICHIER : IHM/app/static/script.js ==========
+
+///////////////////// Get elements///////////////////////////////////
+let boatLatitudeDisplay = document.getElementById("boatLatitudeDisplay");
+let boatLongitudeDisplay = document.getElementById("boatLongitudeDisplay");
+let boatLastTimeDisplay = document.getElementById("boatLastTimeDisplay");
+let routeFileInput = document.getElementById('routeFileInput');
+let navigateButton = document.getElementById('navigateButton');
+let boatHeadingDisplay = document.getElementById("boatHeadingDisplay");
+let boatSailAngleDisplay = document.getElementById("boatSailAngleDisplay");
+let boatRudderAngleDisplay = document.getElementById("boatRudderAngleDisplay");
+let windObservationButton = document.getElementById('windObservationButton');
+let windCommandButton = document.getElementById('windCommandButton');
+let windDirectionDisplay = document.getElementById("windDirectionDisplay");
+let waypointTotalDisplay = document.getElementById("waypointTotalDisplay");
+let waypointCurrentDisplay = document.getElementById("waypointCurrentDisplay");
+let boatModeDisplay = document.getElementById("boatModeDisplay");
+let restartButton = document.getElementById('restartButton');
+let startButton = document.getElementById('startButton');
+let resetCommunicationsButton = document.getElementById('resetCommunicationsButton');
+
+// Panneau de santé / diagnostic
+let healthLinkDot = document.getElementById("healthLinkDot");
+let healthLinkValue = document.getElementById("healthLinkValue");
+let healthGpsDot = document.getElementById("healthGpsDot");
+let healthGpsValue = document.getElementById("healthGpsValue");
+let healthBatDot = document.getElementById("healthBatDot");
+let healthBatValue = document.getElementById("healthBatValue");
+let healthRcDot = document.getElementById("healthRcDot");
+let healthRcValue = document.getElementById("healthRcValue");
+let healthModeDot = document.getElementById("healthModeDot");
+let healthModeValue = document.getElementById("healthModeValue");
+
+// Bascule Simulation / Réel
+let modeToggle = document.getElementById("modeToggle");
+
+// Reconnexion / reset transceiver
+let resetTransceiverButton = document.getElementById("resetTransceiverButton");
+
+// Mesure du vent — barre de progression
+let windObsSection = document.getElementById("windObsSection");
+let windObsBar = document.getElementById("windObsBar");
+let windObsValue = document.getElementById("windObsValue");
+let windObsCancelButton = document.getElementById("windObsCancelButton");
+
+let boatMarker;     // The current boat location
+let boatRoute;      // The route history for the boat
+let pollingIntervalId = null;
+
+// Suivi de fraîcheur des messages (détection perte de liaison)
+let lastSeenTimestamp = null;   // dernier timestamp bateau vu
+let lastFreshMs = null;         // instant (Date.now) du dernier message NEUF
+let lastBoatMessage = null;     // dernier message non vide reçu
+let healthWarning = document.getElementById("healthWarning");
+
+// Etat de la batterie
+let progressBattery = document.getElementById("progressBattery");
+let percentBattery = document.getElementById("percentBattery");
+
+// Puissance moteurs
+let powerBar = document.getElementById("powerBar");
+let powerValue = document.getElementById("powerValue");
+
+// Vitesse du bateau
+let prevLat = null;
+let prevLon = null;
+let prevTime = null;
+let speed_kmh = document.getElementById('speed_kmh');
+let speed_knots = document.getElementById('speed_knots');
+
+
+/////////////////////////////////////////////////////////////////////////////
+/////////////////////////////////////////////////////////////////////////////
+
+
+
+
+/////////////////////////////////////////////////////////////////////////////
+/////////////////////////////////////////////////////////////////////////////
+
+// Polling the boat messages every seconds
+function pollBoatMessages() {
+    fetch("/api/messages").then(response => {
+        if (!response.ok) {
+            throw new Error('Network response was not ok');
+        }
+        return response.json(); // Parse JSON response
+    }).then(data => {
+        const message = data.message || {};
+        //console.log('Data received:', data); // Handle the data
+
+        // Détection de fraîcheur : un nouveau timestamp = message neuf reçu.
+        // L'API renvoie toujours le dernier message connu, même s'il est ancien,
+        // donc on compare le timestamp plutôt que la simple présence de données.
+        if (data.timestamp && data.timestamp !== lastSeenTimestamp) {
+            lastSeenTimestamp = data.timestamp;
+            lastFreshMs = Date.now();
+        }
+        if (Object.keys(message).length > 0) {
+            lastBoatMessage = message;
+        }
+        refreshLinkHealth();
+
+        if (data.hasOwnProperty('timestamp')) {
+            updateBoatLastTime(data.timestamp);
+        }
+        if (Object.keys(message).length === 0) {
+            return;
+        }
+
+        updateHealth(message);
+        if (message.hasOwnProperty('mode')) {
+            updateBoatMode(message.mode);
+        }
+        if (message.hasOwnProperty('location')) {
+            updateBoatLocation(message.location, data.timestamp);
+        }
+        if (message.hasOwnProperty('servos')) {
+            updateBoatAngles(message.servos.sail, message.servos.rudder);
+        }
+        if (message.hasOwnProperty('heading')) {
+            updateBoatHeading(message.heading);
+        }
+        if (message.hasOwnProperty('wind')) {
+            updateWindDirection(message.wind);
+        }
+        // Waypoints — format aplati "wt"/"wc" (ancien "waypoints":{total,current} en repli).
+        if (message.hasOwnProperty('wt')) {
+            updateWaypoints(message.wt, message.wc);
+        } else if (message.hasOwnProperty('waypoints')) {
+            updateWaypoints(message.waypoints.total, message.waypoints.current);
+        }
+        // Mesure du vent en cours : barre de progression.
+        updateWindObs(message);
+
+        // Alimente la prédiction de trajectoire (si la carte est prête).
+        if (message.hasOwnProperty('location') && typeof feedTelemetry === 'function') {
+            const loc = message.location;
+            const wpIdx = message.hasOwnProperty('wc')
+                ? message.wc
+                : (message.waypoints ? message.waypoints.current : 0);
+            feedTelemetry(loc[0], loc[1], message.heading, message.wind, wpIdx);
+        }
+        if (message.hasOwnProperty('battery')) {
+            updateBattery(message.battery);
+        } else if (message.hasOwnProperty('bat')) {
+            updateBatteryVoltage(message.bat);
+        }
+        if (message.hasOwnProperty('motor_power')) {
+            updateMotorPower(message.motor_power.power, message.motor_power.percent);
+        }
+    }).catch(error => {
+        console.error('There was a problem with the fetch operation:', error);
+    });
+}
+
+function startMessagePolling() {
+    if (pollingIntervalId !== null) {
+        return;
+    }
+
+    pollBoatMessages();
+    pollingIntervalId = setInterval(pollBoatMessages, 1000);
+}
+
+function stopMessagePolling() {
+    if (pollingIntervalId === null) {
+        return;
+    }
+
+    clearInterval(pollingIntervalId);
+    pollingIntervalId = null;
+}
+
+startMessagePolling();
+
+
+/////////////////////////////////////////////////////////////////////////////
+// Panneau de santé / diagnostic
+/////////////////////////////////////////////////////////////////////////////
+
+function setHealth(dot, valueEl, level, text) {
+    dot.classList.remove("ok", "warn", "bad", "unknown", "radio");
+    dot.classList.add(level);
+    if (valueEl) {
+        valueEl.textContent = text;
+    }
+}
+
+// Liaison : basée sur l'âge du dernier message NEUF reçu.
+// L'API renvoie toujours le dernier message connu (même ancien),
+// donc on mesure le temps écoulé depuis le dernier changement de timestamp.
+function refreshLinkHealth() {
+    let level;
+
+    if (lastFreshMs === null) {
+        setHealth(healthLinkDot, healthLinkValue, "unknown", "en attente…");
+        level = "unknown";
+    } else {
+        const ageMs = Date.now() - lastFreshMs;
+        const ageS = Math.round(ageMs / 1000);
+
+        if (ageMs < 3000) {
+            // Liaison fraîche : on affiche le RSSI (injecté par le transceiver).
+            const rssi = (lastBoatMessage && lastBoatMessage.rssi != null)
+                ? Number(lastBoatMessage.rssi) : null;
+            if (rssi === null) {
+                setHealth(healthLinkDot, healthLinkValue, "ok", "OK");
+            } else if (rssi <= -110) {
+                setHealth(healthLinkDot, healthLinkValue, "warn", rssi + " dBm (faible)");
+            } else {
+                setHealth(healthLinkDot, healthLinkValue, "ok", rssi + " dBm");
+            }
+            level = "ok";
+        } else if (ageMs < 10000) {
+            setHealth(healthLinkDot, healthLinkValue, "warn", ageS + " s");
+            level = "warn";
+        } else {
+            setHealth(healthLinkDot, healthLinkValue, "bad", "perdue (" + ageS + " s)");
+            level = "bad";
+        }
+    }
+
+    // Si la liaison est perdue, les autres paramètres ne sont plus à jour →
+    // on les passe en jaune + avertissement. (L'attente initiale et un léger
+    // retard ne déclenchent pas l'alerte.)
+    const reliable = (level !== "bad");
+    applyReliability(reliable);
+}
+
+// Marque les paramètres bateau comme fiables (vraies couleurs) ou non (jaune).
+function applyReliability(reliable) {
+    if (reliable) {
+        if (healthWarning) {
+            healthWarning.style.display = "none";
+        }
+        // Restaure les vraies couleurs à partir du dernier message connu.
+        if (lastBoatMessage) {
+            updateHealth(lastBoatMessage);
+        }
+    } else {
+        if (healthWarning) {
+            healthWarning.style.display = "";
+        }
+        // Force en jaune : les valeurs affichées ne sont plus fiables.
+        [healthGpsDot, healthBatDot, healthRcDot, healthModeDot].forEach((dot) => {
+            dot.classList.remove("ok", "bad", "unknown", "radio");
+            dot.classList.add("warn");
+        });
+    }
+}
+
+// GPS, batterie, RC, contrôle : à partir du dernier message.
+function updateHealth(message) {
+    // GPS — basé sur fix / sat / hdop (champs envoyés par le bateau).
+    if (message.hasOwnProperty("fix")) {
+        const fix = Number(message.fix);
+        const sat = Number(message.sat);
+        const hdop = Number(message.hdop);
+
+        if (!fix) {
+            setHealth(healthGpsDot, healthGpsValue, "bad", "pas de fix");
+        } else {
+            // Fix présent : vert si précision correcte, jaune si dégradée.
+            const good = (sat >= 5 && hdop <= 2.5);
+            setHealth(
+                healthGpsDot,
+                healthGpsValue,
+                good ? "ok" : "warn",
+                sat + " sat, hdop " + (Number.isNaN(hdop) ? "?" : hdop.toFixed(1))
+            );
+        }
+    }
+
+    // Batterie — seuils LiPo 2S.
+    if (message.hasOwnProperty("bat")) {
+        const v = Number(message.bat);
+        let level = "unknown";
+        if (!Number.isNaN(v)) {
+            if (v >= 7.0) level = "ok";
+            else if (v >= 6.6) level = "warn";
+            else level = "bad";
+        }
+        setHealth(
+            healthBatDot,
+            healthBatValue,
+            level,
+            Number.isNaN(v) ? "—" : v.toFixed(2) + " V"
+        );
+    }
+
+    // Radio (RC) — rc=1 si le récepteur fournit des impulsions.
+    if (message.hasOwnProperty("rc")) {
+        const rcOk = Number(message.rc) === 1;
+        setHealth(
+            healthRcDot,
+            healthRcValue,
+            rcOk ? "ok" : "bad",
+            rcOk ? "OK" : "perdue"
+        );
+    }
+
+    // Contrôle — déduit de "mode" (control_mode supprimé du heartbeat) :
+    // standby ⟺ radio (manuel, céleste), route-ready/navigate ⟺ auto (vert).
+    if (message.hasOwnProperty("mode")) {
+        const auto = (message.mode !== "standby");
+        setHealth(
+            healthModeDot,
+            healthModeValue,
+            auto ? "ok" : "radio",
+            auto ? "auto" : "radio"
+        );
+    }
+}
+
+// Rafraîchit la liaison même sans nouveau message (pour passer au rouge).
+setInterval(refreshLinkHealth, 1000);
+
+
+/////////////////////////////////////////////////////////////////////////////
+// Bascule Simulation / Réel  (étape 1 : visuel uniquement)
+/////////////////////////////////////////////////////////////////////////////
+
+function applyModeVisibility(mode) {
+    const simOnly = (mode === "sim");
+
+    // Boutons réservés à la simulation
+    if (startButton) {
+        startButton.style.display = simOnly ? "" : "none";
+    }
+    if (resetCommunicationsButton) {
+        resetCommunicationsButton.style.display = simOnly ? "" : "none";
+    }
+
+    // Bouton réservé au mode réel (reset matériel du transceiver)
+    if (resetTransceiverButton) {
+        resetTransceiverButton.style.display = simOnly ? "none" : "";
+    }
+}
+
+function initModeToggle() {
+    const saved = localStorage.getItem("autoboatMode") || "real";
+
+    if (modeToggle) {
+        modeToggle.checked = (saved === "sim");
+    }
+    applyModeVisibility(saved);
+
+    if (modeToggle) {
+        modeToggle.addEventListener("change", async () => {
+            const mode = modeToggle.checked ? "sim" : "real";
+            localStorage.setItem("autoboatMode", mode);
+            applyModeVisibility(mode);
+
+            // En mode réel, on relance serial_link sur le port réel.
+            // En mode sim, l'utilisateur lance la pile via le bouton Start.
+            if (mode === "real") {
+                try {
+                    const response = await fetch("/api/set-mode", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ mode: "real" })
+                    });
+                    if (!response.ok) {
+                        console.error("set-mode réel échoué :", await response.json());
+                        alert("Erreur lors du passage en mode réel.");
+                    }
+                } catch (error) {
+                    console.error("Erreur réseau set-mode :", error);
+                    alert("Impossible de contacter le serveur.");
+                }
+            }
+        });
+    }
+}
+
+initModeToggle();
+
+
+/////////////////////////////////////////////////////////////////////////////
+// Reconnexion PC ↔ transceiver + reset de la carte transceiver
+/////////////////////////////////////////////////////////////////////////////
+
+if (resetTransceiverButton) {
+    resetTransceiverButton.addEventListener("click", async () => {
+        if (!confirm("🔌 Réinitialiser le transceiver et reconnecter ?")) {
+            return;
+        }
+        try {
+            const response = await fetch("/api/reset-transceiver", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({})
+            });
+
+            const result = await response.json();
+
+            if (!response.ok) {
+                console.error("Erreur reset transceiver :", result);
+                alert("Erreur lors de la réinitialisation du transceiver.");
+                return;
+            }
+
+            console.log("Reset transceiver :", result);
+            alert("Transceiver réinitialisé, reconnexion en cours.");
+
+        } catch (error) {
+            console.error("Erreur réseau reset transceiver :", error);
+            alert("Impossible de contacter le serveur.");
+        }
+    });
+}
+
+
+/////////////////////////////////////////////////////////////////////////////
+// Define a function to update the boat location on the map, and compute the speed of the boat based on the previous location and time
+/////////////////////////////////////////////////////////////////////////////
+
+// Update the boat location
+function updateBoatLocation(newLocation, timestamp) {
+    const lat = newLocation[0];
+    const lon = newLocation[1];
+    const currentTime = new Date(timestamp).getTime() / 1000;
+
+    if (prevLat !== null && prevLon !== null && prevTime !== null) {
+        computeBoatSpeed(prevLat, prevLon, lat, lon, prevTime, currentTime);
+    }
+
+    prevLat = lat;
+    prevLon = lon;
+    prevTime = currentTime;
+
+    const leafletMap = window.autoboatMap;
+
+    if (!leafletMap || typeof leafletMap.addLayer !== "function") {
+        console.error("Carte Leaflet indisponible dans script.js :", leafletMap);
+        return;
+    }
+
+    const currentLatLng = [lat, lon];
+
+    if (!boatMarker) {
+        boatMarker = L.marker(currentLatLng).addTo(leafletMap);
+
+        boatRoute = L.polyline([currentLatLng], {
+            color: "blue",
+            weight: 8,
+            opacity: 0.5,
+            clickable: false
+        }).addTo(leafletMap);
+    } else {
+        boatMarker.setLatLng(currentLatLng);
+
+        if (boatRoute) {
+            boatRoute.addLatLng(currentLatLng);
+        }
+    }
+
+    boatLatitudeDisplay.textContent = lat;
+    boatLongitudeDisplay.textContent = lon;
+}
+
+
+function distanceGPS(lat1, lon1, lat2, lon2) {
+    const R = 6371000; // rayon Terre en mètres
+
+    const toRad = (deg) => deg * Math.PI / 180;
+
+    const dLat = toRad(lat2 - lat1);
+    const dLon = toRad(lon2 - lon1);
+
+    const a =
+        Math.sin(dLat / 2) ** 2 +
+        Math.cos(toRad(lat1)) *
+        Math.cos(toRad(lat2)) *
+        Math.sin(dLon / 2) ** 2;
+
+    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+
+    return R * c; // distance en mètres
+}
+
+function computeBoatSpeed(lat1, lon1, lat2, lon2, t1, t2) {
+    const distance = distanceGPS(lat1, lon1, lat2, lon2); 
+    const dt = t2 - t1; // secondes
+
+    // Sécurité critique pour éviter le NaN
+    if (dt <= 0 || isNaN(dt)) {
+        return 0;
+    }
+
+    if (dt <= 0) return 0;
+
+    speed_kmh.textContent=((distance/dt) * 3.6).toFixed(2); // Affichage avec arrondis (toFixed(2)) pour que ce soit lisible
+    speed_knots.textContent=((distance/dt) * 1.94384).toFixed(2);
+}
+    
+
+
+/////////////////////////////////////////////////////////////////////////////
+// Functions to update the boat information on the dashboard
+/////////////////////////////////////////////////////////////////////////////
+
+// Update the boat last time online
+function updateBoatLastTime(newTime) {
+    boatLastTimeDisplay.textContent = newTime;
+}
+
+// Update the boat heading
+function updateBoatHeading(newHeading) {
+    boatHeadingDisplay.textContent = newHeading;
+}
+
+// Update the boat angles (sail and rudder)
+function updateBoatAngles(newSailAngle, newRudderAngle) {
+    boatSailAngleDisplay.textContent = newSailAngle;
+    boatRudderAngleDisplay.textContent = newRudderAngle;
+}
+
+// Update the wind direction
+function updateWindDirection(newWindDirection) {
+    windDirectionDisplay.textContent = newWindDirection;
+    updateWindCompass(newWindDirection);
+}
+
+// Boussole : la flèche pointe vers la SOURCE du vent (convention firmware :
+// "wind" = direction d'où vient le vent). Carte orientée nord en haut.
+function updateWindCompass(wind) {
+    const compass = document.getElementById("windCompass");
+    const arrow = document.getElementById("wcArrowG");
+    const value = document.getElementById("wcValue");
+    const w = Number(wind);
+
+    if (compass) {
+        compass.classList.toggle("no-data", Number.isNaN(w));
+    }
+    if (Number.isNaN(w)) {
+        if (value) value.textContent = "?";
+        return;
+    }
+    if (arrow) {
+        arrow.setAttribute("transform", "rotate(" + w + " 36 36)");
+    }
+    if (value) {
+        value.textContent = Math.round(w);
+    }
+}
+
+
+// Update the waypoints details (total and current)
+function updateWaypoints(newWaypointTotal, newWaypointCurrent) {
+    waypointTotalDisplay.textContent = newWaypointTotal;
+    waypointCurrentDisplay.textContent = newWaypointCurrent;
+}
+
+// Update the boat mode
+function updateBoatMode(newBoatMode) {
+    boatModeDisplay.textContent = newBoatMode;
+}
+
+// Mesure du vent : affiche la barre tant que "wobs" est présent dans le message.
+// Sans "wobs" → mesure inactive → section cachée.
+// Si 0 % sans fix GPS → on indique l'attente plutôt qu'une barre figée à 0 %.
+function updateWindObs(message) {
+    if (!windObsSection) {
+        return;
+    }
+    if (!message || !message.hasOwnProperty("wobs")) {
+        windObsSection.style.display = "none";
+        return;
+    }
+
+    const p = Math.max(0, Math.min(100, Number(message.wobs) || 0));
+    const hasFix = Number(message.fix) === 1;
+
+    windObsSection.style.display = "";
+    if (windObsBar) {
+        windObsBar.style.width = p + "%";
+    }
+    if (windObsValue) {
+        if (p === 0 && !hasFix) {
+            windObsValue.textContent = "attente fix GPS…";
+        } else {
+            windObsValue.textContent = p + "%";
+        }
+    }
+}
+
+/////////////////////////////////////////////////////////////////////////////
+// Function to send the route waypoints to the boat, this is called after the user upload a new route
+/////////////////////////////////////////////////////////////////////////////
+
+async function sendRoute(waypoints) {
+    console.log(waypoints);
+    try {
+        const response = await fetch('/api/send-route', {
+            method: 'POST',
+            headers: {
+                "Content-Type": "application/json"
+            },
+            body: JSON.stringify({
+                waypoints: waypoints
+            })
+        });
+
+        const result = await response.json();
+
+        if (!response.ok) {
+            console.error("Erreur envoi route :", result);
+            alert(result.message || "Erreur lors de l'envoi de la route.");
+        }
+    } catch (error) {
+        console.error("Erreur réseau envoi route :", error);
+        alert("Impossible de contacter le serveur.");
+    }
+}
+
+/////////////////////////////////////////////////////////////////////////////
+// Functions to update the battery and motor power information on the dashboard
+/////////////////////////////////////////////////////////////////////////////
+
+function updateBattery(percent)
+{
+    progressBattery.style.width = percent + "%";
+    percentBattery.textContent = percent + "%";
+}
+
+function updateBatteryVoltage(volts)
+{
+    const voltage = Number(volts);
+    if (Number.isNaN(voltage)) {
+        return;
+    }
+
+    progressBattery.style.width = "0%";
+    percentBattery.textContent = voltage.toFixed(2) + " V";
+}
+
+function updateMotorPower(power, percent)
+{
+    powerBar.style.width = percent + "%";
+    powerValue.textContent = power.toFixed(1) + " W";
+}
+
+function resetBoatDisplay()
+{
+    const leafletMap = window.autoboatMap;
+
+    if (leafletMap && boatMarker) {
+        leafletMap.removeLayer(boatMarker);
+    }
+
+    if (leafletMap && boatRoute) {
+        leafletMap.removeLayer(boatRoute);
+    }
+
+    boatMarker = null;
+    boatRoute = null;
+    prevLat = null;
+    prevLon = null;
+    prevTime = null;
+
+    boatLastTimeDisplay.textContent = "?";
+    boatLatitudeDisplay.textContent = "?";
+    boatLongitudeDisplay.textContent = "?";
+    boatHeadingDisplay.textContent = "?";
+    boatSailAngleDisplay.textContent = "?";
+    boatRudderAngleDisplay.textContent = "?";
+    windDirectionDisplay.textContent = "?";
+    waypointTotalDisplay.textContent = "?";
+    waypointCurrentDisplay.textContent = "?";
+    boatModeDisplay.textContent = "not-connected";
+    speed_kmh.textContent = "0.00";
+    speed_knots.textContent = "0.00";
+
+    updateBattery(0);
+    updateMotorPower(0, 0);
+}
+
+/////////////////////////////////////////////////////////////////////////////
+/////////////////////////////////////////////////////////////////////////////
+
+routeFileInput.addEventListener('change', (event) => {
+    const file = event.target.files[0];
+
+    if (file && file.type === "application/geo+json") {  // Ensure it's a GeoJSON file
+        const reader = new FileReader();
+
+        reader.onload = function (e) {
+            const fileContent = e.target.result;
+            // console.log("GeoJSON File Content:");
+            // console.log(fileContent);
+            let routeGeoJSON = parseGeoJSONRoute(fileContent);
+            if (!routeGeoJSON) {
+                return;
+            }
+
+            let waypoints = addRouteToMap(routeGeoJSON);
+            sendRoute(waypoints);
+        };
+
+        reader.onerror = function () {
+            alert("Error reading file");
+        };
+
+        // Read the file as text (GeoJSON is a JSON format, so it's read as text)
+        reader.readAsText(file);
+    } else {
+        alert("Please upload a valid .geojson file");
+    }
+});
+
+/////////////////////////////////////////////////////////////////////////////
+/////////////////////////////////////////////////////////////////////////////
+
+// Send the navigation order to the boat
+navigateButton.addEventListener("click", () => {
+    fetch('/api/navigate', {
+        method: 'GET',
+    });
+});
+
+// Send the wind observation order to the boat
+windObservationButton.addEventListener("click", async () => {
+    try {
+        const response = await fetch('/api/wind-observation', { method: 'GET' });
+        const result = await response.json().catch(() => ({}));
+
+        if (!response.ok || result.status === "error") {
+            console.error("Erreur mesure vent :", result);
+            alert("Erreur lors du lancement de la mesure du vent.");
+            return;
+        }
+        alert("Mesure du vent lancée.\n\nLe bateau doit être en mode Auto, avec un fix GPS, " +
+              "et se déplacer (~30 m) pour que la mesure progresse.");
+    } catch (error) {
+        console.error("Erreur réseau mesure vent :", error);
+        alert("Impossible de contacter le serveur.");
+    }
+});
+
+// Annuler la mesure du vent (réutilise /api/stop : stopMission() met
+// windObsActive_=false côté bateau). La section disparaîtra dès que le
+// bateau cessera d'envoyer "wobs".
+if (windObsCancelButton) {
+    windObsCancelButton.addEventListener("click", async () => {
+        if (!confirm("Annuler la mesure du vent ?")) {
+            return;
+        }
+        try {
+            const response = await fetch('/api/stop', { method: 'GET' });
+            const result = await response.json().catch(() => ({}));
+            if (!response.ok || result.status === "error") {
+                console.error("Erreur annulation mesure :", result);
+                alert("Erreur lors de l'annulation.");
+            }
+        } catch (error) {
+            console.error("Erreur réseau annulation mesure :", error);
+            alert("Impossible de contacter le serveur.");
+        }
+    });
+}
+
+restartButton.addEventListener("click", () => {
+    if (confirm("⚠️ Redémarrer ? ⚠️")) {
+        fetch('/api/restart', {
+            method: 'GET',
+        });
+    }
+});
+
+startButton.addEventListener("click", async () => {
+    if (confirm("✅  Démarrer ? ✅ ")) {
+        try {
+            const response = await fetch('/api/start', {
+                method: 'POST',
+            });
+
+            const result = await response.json();
+
+            if (!response.ok) {
+                console.error("Erreur start :", result);
+                alert("Erreur lors du démarrage.");
+                return;
+            }
+
+            startMessagePolling();
+            console.log("Start OK :", result);
+            alert("Système démarré.");
+
+        } catch (error) {
+            console.error("Erreur réseau start :", error);
+            alert("Impossible de démarrer le système.");
+        }
+    }
+});
+
+resetCommunicationsButton.addEventListener("click", async () => {
+    if (confirm("Réinitialiser toutes les communications ?")) {
+        try {
+            const response = await fetch('/api/reset-communications', {
+                method: 'POST',
+            });
+
+            const result = await response.json();
+
+            if (!response.ok) {
+                console.error("Erreur reset communications :", result);
+                alert("Erreur lors de la réinitialisation des communications.");
+                return;
+            }
+
+            stopMessagePolling();
+            resetBoatDisplay();
+            console.log("Communications réinitialisées :", result);
+            alert("Communications réinitialisées.");
+
+        } catch (error) {
+            console.error("Erreur réseau reset communications :", error);
+            alert("Impossible de réinitialiser les communications.");
+        }
+    }
+});
+
+windCommandButton.addEventListener("click", () => {
+    const direction = prompt("Direction du vent (en degrés) :")
+    if (direction != null) {
+        fetch('/api/wind-command/' + direction, {
+            method: 'GET',
+        });
+
+    }
+});
+
+/////////////////////////////////////////////////////////////////////////////
+/////////////////////////////////////////////////////////////////////////////
+
+// Function to parse GeoJSON route and add it to the map if it's a LineString geometry type
+function parseGeoJSONRoute(GeoJSONString) {
+    try {
+    let routeGeoJSON = JSON.parse(GeoJSONString);
+
+    // Vérifier que c'est une FeatureCollection avec au moins une feature
+        if (routeGeoJSON.type !== "FeatureCollection" || routeGeoJSON.features.length === 0) {
+            alert("Please upload a valid .geojson file");
+            return null;
+        }
+
+        // Vérifier que la première feature est un LineString
+        if (routeGeoJSON.features[0].geometry.type !== "LineString") {
+            alert("Please upload a valid .geojson file");
+            return null;
+        }
+
+    return routeGeoJSON;
+    } catch (error) {
+    console.error("Error parsing GeoJSON:", error);
+    alert("Please upload a valid .geojson file");
+    return null;
+    }
+}
+
+/////////////////////////////////////////////////////////////////////////////
+/////////////////////////////////////////////////////////////////////////////
+
+// Add the geojson LineString route to the map, this is the theoretical route of the boat
+function addRouteToMap(routeGeoJSON) {
+    const coordinates = routeGeoJSON.features[0].geometry.coordinates;
+    const waypoints = coordinates.map((waypoint) => ({
+        lat: waypoint[1],
+        lon: waypoint[0],
+        radius_m: 5.0
+    }));
+
+    if (typeof clearRoute === "function" && typeof addWaypoint === "function") {
+        clearRoute();
+        waypoints.forEach((waypoint) => {
+            addWaypoint(waypoint.lat, waypoint.lon, waypoint.radius_m);
+        });
+    }
+
+    return waypoints;
+}
