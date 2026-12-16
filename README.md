@@ -5,6 +5,25 @@ The drone collects scientific measurements at GPS waypoints using wind propulsio
 
 ---
 
+## Update — 16/12/2026: team firmware merge
+
+`main` now contains the merged firmware of the 2026 team (merge commit, history kept):
+
+| From | What is included |
+|---|---|
+| **Mike** | Base of the firmware: passive wind estimator (`WindEstimator`, 1 Hz, 8 s window), on-board GPS simulator for the HIL bench (`GpsSimulator`), `sim-wind` command |
+| **Samya** | Calibrated, filtered battery reading (`BatteryAdc`, `BAT_CAL_GAIN`, `BAT_FILTER_ALPHA`) |
+| **Mariam** | `HeadingGate` (GPS heading validation), GPS driver changes, `GpsPosition` fields `courseValid` / `courseSeq` / `speedValid`, simulator updates (`sim_main`, `sim_boat`) |
+| **Haitam** | Merge, conflict resolution, ESP32 core 2.0.6 compile fix in `LoRaComm` |
+
+Not active yet:
+- `HeadingGate` is compiled but **not called** by `AutoController` (Mike's version was kept for `AutoController`, `DroneApp` and `navigation.h`).
+- Mariam's watchdog / rudder auto-trim (in her `navigation.h`) are **not** included.
+
+Build: `arduino-cli compile --fqbn esp32:esp32:esp32 main` with the ESP32 Arduino core **2.0.6** (≈ 25 % flash).
+
+---
+
 ## Physical Concept
 
 The hull carries a **freely-rotating wing-profile sail** on a vertical axis. Because of its aerodynamic shape the sail always self-aligns so the wind arrives at roughly 45° to the drone's centerline — no active sail-angle control is needed for basic propulsion.
