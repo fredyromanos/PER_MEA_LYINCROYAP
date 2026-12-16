@@ -12,21 +12,21 @@ bool LoRaRadio::begin() {
     LoRa.setSPI(SPI);
     LoRa.setPins(BoardConfig::LORA_CS_PIN, BoardConfig::LORA_RST_PIN, BoardConfig::LORA_IRQ_PIN);
     // First attempt — may fail if SX1276 is in a stuck TX state from a previous run
-    ready_ = (LoRa.begin(433E6) == 1);
+    ready_ = (LoRa.begin(868E6) == 1);
     if (!ready_) {
         // Force SX1276 out of stuck TX, then retry
         LoRa.sleep();
         delay(50);
-        ready_ = (LoRa.begin(433E6) == 1);
+        ready_ = (LoRa.begin(868E6) == 1);
         if (!ready_) {
             delay(100);
             LoRa.sleep();
             delay(50);
-            ready_ = (LoRa.begin(433E6) == 1);
+            ready_ = (LoRa.begin(868E6) == 1);
         }
     }
     DBG_RADIO("begin: %s (SCK=%d MISO=%d MOSI=%d CS=%d IRQ=%d)",
-        ready_ ? "OK 433MHz" : "FAIL",
+        ready_ ? "OK 868MHz" : "FAIL",
         BoardConfig::LORA_SCK_PIN, BoardConfig::LORA_MISO_PIN,
         BoardConfig::LORA_MOSI_PIN, BoardConfig::LORA_CS_PIN,
         BoardConfig::LORA_IRQ_PIN);

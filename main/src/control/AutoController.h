@@ -32,8 +32,10 @@ public:
     // Progression de la mesure de vent en % (0–100) de WIND_OBS_DISTANCE_M.
     uint8_t windObsProgressPct() const { return windObsProgressPct_; }
 
-    const char* navMode()    const { return navMode_; }
-    const char* navMessage() const { return navMessage_; }
+    const char* navMode()     const { return navMode_; }
+    const char* navMessage()  const { return navMessage_; }
+    float       sailAngle()   const { return sailAngle_; }
+    float       rudderAngle() const { return rudderAngle_; }
 
 private:
     static uint16_t sailToUs(float sailAngleDeg);

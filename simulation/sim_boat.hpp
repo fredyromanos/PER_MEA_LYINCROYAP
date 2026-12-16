@@ -117,7 +117,7 @@ private:
     NavState navState;
 
     // Appelle le VRAI code de navigation depuis boat/navigation.h
-    void updateNavigationLogic();
+    void updateNavigationLogic(unsigned long dt_ms);
     void applyServoOutput();
     double corridorWidth = 100.0;
     double windChaos = 0.0;

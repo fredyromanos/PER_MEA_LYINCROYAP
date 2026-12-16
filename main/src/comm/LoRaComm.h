@@ -30,5 +30,6 @@ private:
     void dispatch(const char* json);
     void handleWaypoints(const char* msg);
     void handleWindCommand(const char* msg);
+    void handleSimWind(const char* msg);
     void handleHome(const char* msg);
 };

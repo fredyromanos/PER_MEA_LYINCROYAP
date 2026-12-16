@@ -7,6 +7,24 @@
 #define DEBUG_ENABLED  1
 
 // ═══════════════════════════════════════════════════════════════════════
+//  SIMULATION GPS (TESTS EN INTÉRIEUR / SUR BANC UNIQUEMENT)
+//  1 → Remplace le GPS matériel par une trajectoire simulée qui suit la
+//      route envoyée par l'IHM (permet d'observer les réactions du bateau
+//      et la télémétrie LoRa sans réception satellite).
+//  0 → GPS matériel réel (OBLIGATOIRE avant toute sortie sur l'eau !).
+// ═══════════════════════════════════════════════════════════════════════
+#define SIMULATE_GPS       1
+#define SIM_GPS_SPEED_MPS  2.0f   // Vitesse max simulée (m/s) : 2.0 m/s = 7.2 km/h
+
+// ═══════════════════════════════════════════════════════════════════════
+//  MISE À JOUR CONTINUE DU VENT (PISTE 1 — COUPLAGE VOILE–SAFRAN)
+//  1 → Recale automatiquement windDeg_ en ligne droite stabilisée (1 Hz)
+//      une fois la première direction de vent acquise.
+//  0 → Désactivé (vent fixe après mesure initiale ou envoi manuel).
+// ═══════════════════════════════════════════════════════════════════════
+#define ENABLE_AUTO_WIND_UPDATE  1
+
+// ═══════════════════════════════════════════════════════════════════════
 //  SECCIONES INDIVIDUALES  (solo tienen efecto si DEBUG_ENABLED == 1)
 // ═══════════════════════════════════════════════════════════════════════
 #define DEBUG_RADIO    0   // LoRa TX/RX, heartbeat, comandos recibidos  ← muy verboso

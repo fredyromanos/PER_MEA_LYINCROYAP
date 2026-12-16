@@ -4,6 +4,7 @@
 #include "../navigation/MissionPlan.h"
 #include "../config/DebugConfig.h"
 #include "../config/Calibration.h"
+#include <math.h>
 
 void LoRaComm::begin(LoRaRadio& radio, DroneApp& app) {
     radio_ = &radio;
@@ -41,13 +42,13 @@ void LoRaComm::sendHeartbeat(ControlMode mode, MissionState mState,
     // Sail: binaire ±10° selon position par rapport au centre
     const int8_t sailDeg = (sailUs >= Calibration::SAIL_CENTER_US) ? 10 : -10;
 
-    // Rotor: interpolation linéaire ROTOR_MIN/MAX (1417/1583 µs) → ±90°.
-    // Même pente en auto, donc extrapole correctement jusqu'à ±110° (1399/1601 µs).
-    const int16_t rotorDeg = (int16_t)(
+    // Rotor: interpolation linéaire ROTOR_MIN/MAX (1417/1583 µs) → ±90°,
+    // signée selon ROTOR_AUTO_SIGN pour correspondre à la convention navigation.h.
+    const float rawRotorDeg =
         -Calibration::ROTOR_RANGE_DEG + (float)(rotorUs - Calibration::ROTOR_MIN_US)
         / (float)(Calibration::ROTOR_MAX_US - Calibration::ROTOR_MIN_US)
-        * (2.0f * Calibration::ROTOR_RANGE_DEG)
-    );
+        * (2.0f * Calibration::ROTOR_RANGE_DEG);
+    const int16_t rotorDeg = (int16_t)lroundf(Calibration::ROTOR_AUTO_SIGN * rawRotorDeg);
 
     // Fragment optionnel : progression de la mesure de vent (présent seulement
     // pendant la mesure, pour économiser des octets le reste du temps).
@@ -55,6 +56,9 @@ void LoRaComm::sendHeartbeat(ControlMode mode, MissionState mState,
     if (windObs) {
         snprintf(wobsFrag, sizeof(wobsFrag), ",\"wobs\":%u", (unsigned)windObsPct);
     }
+
+    // Évite l'affichage "360" lors de l'arrondi de 359.6° → normalise en [0, 359].
+    const int windInt = (((int)lroundf(windDeg) % 360) + 360) % 360;
 
     // Réductions de taille : heading entier, location 5 décimales (~1.1 m),
     // waypoints aplati en "wt"/"wc". L'IHM lit ces clés.
@@ -65,14 +69,14 @@ void LoRaComm::sendHeartbeat(ControlMode mode, MissionState mState,
         "\"location\":[%.5f,%.5f],"
         "\"servos\":{\"sail\":%d,\"rudder\":%d},"
         "\"heading\":%.0f,"
-        "\"wind\":%.0f,"
+        "\"wind\":%d,"
         "\"bat\":%.2f,"
         "\"fix\":%d,\"sat\":%u,\"hdop\":%.1f,\"rc\":%d,"
         "\"wt\":%u,\"wc\":%u"
         "%s"
         "}}",
         modeStr, lat, lon, (int)sailDeg, (int)rotorDeg,
-        heading, windDeg, batVolts,
+        heading, windInt, batVolts,
         gpsFix ? 1 : 0, (unsigned)sats, hdop, rcOk ? 1 : 0,
         (unsigned)wptTotal, (unsigned)wptCur, wobsFrag);
 
@@ -104,6 +108,8 @@ void LoRaComm::dispatch(const char* json) {
         handleWaypoints(msg);
     } else if (strstr(msg, "\"wind-command\"")) {
         handleWindCommand(msg);
+    } else if (strstr(msg, "\"sim-wind\"")) {
+        handleSimWind(msg);
     } else if (strstr(msg, "\"navigate\"")) {
         app_->startMission();
         DBG_RADIO("CMD: navigate → startMission");
@@ -149,7 +155,8 @@ void LoRaComm::handleWaypoints(const char* msg) {
         if (!c1) break;
         p = c1 + 1;
         double lon = atof(p);
-        plan.waypoints[plan.count++] = {lat, lon, 10.0f};
+        Waypoint w; w.lat = lat; w.lon = lon; w.radiusM = 10.0f;
+        plan.waypoints[plan.count++] = w;
         char* c2 = strchr(p, ',');
         if (c2) p = c2 + 1; else break;
     }
@@ -165,6 +172,14 @@ void LoRaComm::handleWindCommand(const char* msg) {
     float windDeg = (float)atoi(valPtr + 8);
     app_->setWindDirection(windDeg);
     DBG_RADIO("CMD: wind-command %.0f deg", windDeg);
+}
+
+void LoRaComm::handleSimWind(const char* msg) {
+    const char* valPtr = strstr(msg, "\"value\":");
+    if (!valPtr) return;
+    float windDeg = (float)atoi(valPtr + 8);
+    app_->setSimWind(windDeg);
+    DBG_RADIO("CMD: sim-wind %.0f deg", windDeg);
 }
 
 void LoRaComm::handleHome(const char* msg) {

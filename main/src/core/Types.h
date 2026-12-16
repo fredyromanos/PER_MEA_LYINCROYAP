@@ -25,14 +25,21 @@ struct ActuatorCommand {
 };
 
 struct GpsPosition {
-    bool     valid      = false;
-    double   lat        = 0.0;
-    double   lon        = 0.0;
-    float    speedKmph  = 0.0f;
-    float    courseDeg  = 0.0f;
-    uint8_t  satellites = 0;
-    float    hdop       = 99.9f;
-    uint32_t ageMs      = 0xFFFFFFFFUL;  // millis since last valid fix
+    bool     valid       = false;  // position GPS valide
+
+    double   lat         = 0.0;
+    double   lon         = 0.0;
+
+    float    speedKmph   = 0.0f;
+    bool     speedValid  = false;  // la vitesse fournie par le GPS est valide
+
+    float    courseDeg   = 0.0f;
+    bool     courseValid = false;  // le cap GPS est exploitable
+    uint32_t courseSeq   = 0;      // compteur de nouveaux échantillons de cap
+
+    uint8_t  satellites  = 0;
+    float    hdop        = 99.9f;
+    uint32_t ageMs       = 0xFFFFFFFFUL;
 };
 
 struct Waypoint {

@@ -1,6 +1,7 @@
 #include "GpsUart.h"
 #include "../config/BoardConfig.h"
 #include "../config/DebugConfig.h"
+#include "../config/Calibration.h"
 
 void GpsUart::begin() {
     gsvTotal_.begin(gps_, "GPGSV", 3);  // field 3 = total satellites in view
@@ -91,12 +92,59 @@ void GpsUart::update() {
     }
     prevValid_ = nowValid;
 
-    pos_.valid      = nowValid;
-    pos_.lat        = nowValid ? gps_.location.lat()           : 0.0;
-    pos_.lon        = nowValid ? gps_.location.lng()           : 0.0;
-    pos_.speedKmph  = gps_.speed.isValid()      ? (float)gps_.speed.kmph()    : 0.0f;
-    pos_.courseDeg  = gps_.course.isValid()     ? (float)gps_.course.deg()    : 0.0f;
-    pos_.satellites = gps_.satellites.isValid() ? (uint8_t)gps_.satellites.value() : 0;
-    pos_.hdop       = gps_.hdop.isValid()       ? (float)gps_.hdop.hdop()     : 99.9f;
-    pos_.ageMs      = gps_.location.isValid()   ? gps_.location.age()         : 0xFFFFFFFFUL;
+    pos_.valid = nowValid;
+
+    pos_.lat = nowValid ? gps_.location.lat() : 0.0;
+    pos_.lon = nowValid ? gps_.location.lng() : 0.0;
+
+// ---------------------------------------------------------
+// VITESSE GPS
+// ---------------------------------------------------------
+    pos_.speedValid = gps_.speed.isValid();
+
+    pos_.speedKmph =
+         pos_.speedValid ? (float)gps_.speed.kmph() : 0.0f;
+
+// ---------------------------------------------------------
+// COURSE GPS
+// ---------------------------------------------------------
+    const bool rawCourseValid = gps_.course.isValid();
+
+    pos_.courseDeg =
+          rawCourseValid ? (float)gps_.course.deg() : 0.0f;
+
+// Un cap GPS n'est considéré comme exploitable que si :
+// 1. le fix GPS est valide
+// 2. la course GPS est valide
+// 3. la vitesse GPS est valide
+// 4. le bateau se déplace suffisamment vite
+    pos_.courseValid =
+         nowValid &&
+          rawCourseValid &&
+         pos_.speedValid &&
+         pos_.speedKmph >= Calibration::GPS_COURSE_MIN_SPEED_KMPH;
+
+// courseSeq avance UNIQUEMENT lorsqu'un nouveau cap GPS
+// exploitable vient réellement d'être reçu.
+    if (pos_.courseValid && gps_.course.isUpdated()) {
+        pos_.courseSeq++;
+    }
+
+// ---------------------------------------------------------
+// QUALITE DU FIX GPS
+// ---------------------------------------------------------
+    pos_.satellites =
+         gps_.satellites.isValid()
+             ? (uint8_t)gps_.satellites.value()
+             : 0;
+
+    pos_.hdop =
+         gps_.hdop.isValid()
+             ? (float)gps_.hdop.hdop()
+             : 99.9f;
+
+    pos_.ageMs =
+         gps_.location.isValid()
+             ? gps_.location.age()
+              : 0xFFFFFFFFUL;
 }
