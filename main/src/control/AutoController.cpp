@@ -20,11 +20,13 @@ uint16_t AutoController::rudderToUs(float rudderAngleDeg) {
     if (rudderAngleDeg < -lim) rudderAngleDeg = -lim;
 
     // 1° of nav command == 1° of physical winch rotation (same scale as manual).
+    // ROTOR_AUTO_SIGN (-1.0f) inverse le sens PWM du treuil pour qu'un angle
+    // positif (vent de tribord) ramène le safran méca (-40°) vers 0°.
     const float usPerDeg =
         (float)(Calibration::ROTOR_MAX_US - Calibration::ROTOR_CENTER_US)
         / Calibration::ROTOR_RANGE_DEG;          // 83 µs / 90° ≈ 0.92 µs/°
     int32_t us = (int32_t)Calibration::ROTOR_CENTER_US
-               + (int32_t)lroundf(rudderAngleDeg * usPerDeg);
+               + (int32_t)lroundf(Calibration::ROTOR_AUTO_SIGN * rudderAngleDeg * usPerDeg);
 
     // Safety clamp to the autonomous winch envelope (±110°, wider than manual).
     if (us < (int32_t)Calibration::ROTOR_AUTO_MIN_US) us = Calibration::ROTOR_AUTO_MIN_US;
@@ -98,9 +100,12 @@ void AutoController::beginWindObservation() {
 
 ActuatorCommand AutoController::observeWind(const GpsPosition& pos) {
     ActuatorCommand cmd{};
-    // Fixed tack to make the boat sail; rudder centered so it runs free.
+    // Phase d'initialisation tribord (+90° vent, aileron +10°, voile +80°) :
+    // le safran mécanique vaut -40°, donc on commande +40° au treuil (1463 µs)
+    // pour remettre le safran physique droit à 0° pendant les 30 m.
+    const float obsRudderDeg = nav_rudderCompensation(90.0, NAV_SAIL_RIGHT_DEG);
     cmd.sailUs  = Calibration::SAIL_PLUS_US;
-    cmd.rotorUs = Calibration::ROTOR_CENTER_US;
+    cmd.rotorUs = rudderToUs(obsRudderDeg);
 
     if (!pos.valid) {
         navMessage_ = "no GPS fix";
@@ -131,7 +136,7 @@ ActuatorCommand AutoController::observeWind(const GpsPosition& pos) {
     NavResult r = nav_handleWindObservation(
         pos.lat, pos.lon, obsStartLat_, obsStartLon_,
         (double)smoothHeading_, dist, (double)Calibration::WIND_OBS_DISTANCE_M,
-        (float)NAV_SAIL_RIGHT_DEG, 0.0f);   // observing on the +10° (starboard) tack
+        (float)NAV_SAIL_RIGHT_DEG, obsRudderDeg);   // observing on the +10° (starboard) tack
 
     navMessage_ = r.logMessage ? r.logMessage : "observing wind...";
 
@@ -139,6 +144,10 @@ ActuatorCommand AutoController::observeWind(const GpsPosition& pos) {
         observedWindDeg_ = (float)r.acquiredWindDir;
         windObsComplete_ = true;
         navMode_         = "wind-acquired";
+        // Initialise l'état de navigation à l'équilibre (+90° tribord, voile +80°, treuil +40°)
+        // pour éviter un à-coup sur la correction de barre au premier tick de route.
+        sailAngle_       = (float)NAV_SAIL_RIGHT_DEG;
+        rudderAngle_     = obsRudderDeg;
     }
     return cmd;
 }

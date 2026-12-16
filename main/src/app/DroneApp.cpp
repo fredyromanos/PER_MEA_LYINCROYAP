@@ -34,16 +34,24 @@ void DroneApp::begin() {
     rc_.begin();
     Serial.println("[RC]   OK  — waiting for signal...");
 
-    // 4. GPS: Serial1 on GPIO34 (RX) / GPIO12 (TX) at 9600 baud
+    // 4. GPS: Serial1 on GPIO34 (RX) / GPIO12 (TX) at 9600 baud (ou simulateur)
+#if SIMULATE_GPS
+    simGps_.begin();
+    Serial.println("[GPS]  *** MODE SIMULATION GPS ACTIF (SIMULATE_GPS=1) — TESTS EN INTERIEUR ***");
+#else
     gps_.begin();
     Serial.println("[GPS]  OK  — waiting for fix (GPIO34 RX, GPIO12 TX, 9600 baud)");
+#endif
+#if ENABLE_AUTO_WIND_UPDATE
+    Serial.println("[WIND] OK  — estimation continue active (1 Hz, couplage voile-safran)");
+#endif
 
     // 5. LoRa: SX1276 on SPI HSPI (SCK=5 MISO=19 MOSI=27 CS=18), DIO0=26, RST=23
     if (!loraRadio_.begin()) {
         Serial.println("[LORA]  ERROR: init failed — check SPI wiring / AXP192 LDO2");
     } else {
         lora_.begin(loraRadio_, *this);
-        Serial.println("[LORA]  OK  — 433 MHz, TX heartbeat 1 Hz");
+        Serial.println("[LORA]  OK  — 868 MHz, TX heartbeat 1 Hz");
     }
 
     // 6. MCPWM actuators: outputs begin at safe neutral positions
@@ -61,7 +69,9 @@ void DroneApp::begin() {
 }
 
 void DroneApp::update() {
+#if !SIMULATE_GPS
     gps_.update();   // drain Serial1 every iteration — must not be rate-limited
+#endif
     lora_.update();  // poll LoRa for incoming commands — non-blocking
 
     const uint32_t now = millis();
@@ -75,6 +85,20 @@ void DroneApp::update() {
         lastBatVolts_ = battery_.readVolts();
         lastBatMs_    = now;
     }
+
+#if ENABLE_AUTO_WIND_UPDATE
+    if (static_cast<uint32_t>(now - lastWindEstMs_) >= WIND_EST_PERIOD_MS) {
+        if ((activeMode_ == ControlMode::Automatic || activeMode_ == ControlMode::Failsafe) &&
+            !windObsActive_ && lastTargetActive_ && windValid_) {
+            if (windEst_.update1Hz(currentGps(), autoCtrl_.navMode(),
+                                   actuators_.esc1Us(), windDeg_)) {
+                DBG_APP("wind-est: wind=%.1f° (obs=%.1f° dW=%+.1f°)",
+                    windDeg_, windEst_.lastObsWindDeg(), windEst_.lastDeltaDeg());
+            }
+        }
+        lastWindEstMs_ = now;
+    }
+#endif
 
     if (static_cast<uint32_t>(now - lastLoraMs_) >= LORA_PERIOD_MS) {
         loraHbTick();
@@ -101,30 +125,55 @@ void DroneApp::controlTick(uint32_t nowMs) {
     if (activeMode_ == ControlMode::Manual) {
         lastCommand_ = manual_.update(lastFrame_);
         lastTargetActive_ = false;
+        windEst_.reset();
+#if SIMULATE_GPS
+        simGps_.holdPosition();
+#endif
     } else if (activeMode_ == ControlMode::Sail) {
         // Position voile : inerte — tous les actionneurs au neutre.
         manual_.reset();
+        windEst_.reset();
         lastCommand_ = ActuatorCommand{};
         lastTargetActive_ = false;
+#if SIMULATE_GPS
+        simGps_.holdPosition();
+#endif
     } else if (windObsActive_) {
         // Wind-observation maneuver: sail a fixed tack and infer wind from GPS track
         manual_.reset();
+        windEst_.reset();
         lastTargetActive_ = false;
-        lastCommand_ = autoCtrl_.observeWind(gps_.position());
+#if SIMULATE_GPS
+        simGps_.stepWindObs(CONTROL_PERIOD_MS / 1000.0f, SIM_GPS_SPEED_MPS);
+#endif
+        lastCommand_ = autoCtrl_.observeWind(currentGps());
         if (autoCtrl_.windObsComplete()) {
             windDeg_       = autoCtrl_.observedWindDeg();
             windValid_     = true;
             windObsActive_ = false;
+            windEst_.reset();
         }
     } else {
         // Automatic OR Failsafe (RC lost) — both follow LoRa mission
         manual_.reset();
-        lastTargetActive_ = mission_.update(gps_.position(), lastTarget_);
+        lastTargetActive_ = mission_.update(currentGps(), lastTarget_);
         if (lastTargetActive_ && windValid_) {
-            lastCommand_ = autoCtrl_.compute(windDeg_, gps_.position(), lastTarget_);
+            lastCommand_ = autoCtrl_.compute(windDeg_, currentGps(), lastTarget_);
+#if SIMULATE_GPS
+            simGps_.stepPhysics(autoCtrl_.sailAngle(), autoCtrl_.rudderAngle(),
+                                actuators_.esc1Us(),
+                                CONTROL_PERIOD_MS / 1000.0f, SIM_GPS_SPEED_MPS);
+#endif
+#if ENABLE_AUTO_WIND_UPDATE
+            windEst_.accumulateTick(autoCtrl_.rudderAngle(), autoCtrl_.sailAngle());
+#endif
         } else {
             // No active target, or wind not yet known → hold safe neutral
+#if SIMULATE_GPS
+            simGps_.holdPosition();
+#endif
             autoCtrl_.reset();
+            windEst_.reset();
             lastCommand_ = ActuatorCommand{};
         }
     }
@@ -140,11 +189,17 @@ void DroneApp::debugTick() {
         actuators_.esc1Us(),
         lastBatVolts_);
 
-    const GpsPosition& gp = gps_.position();
+    const GpsPosition& gp = currentGps();
     if (gp.valid) {
+#if SIMULATE_GPS
+        Serial.printf("[SIM ] lat=%10.6f lon=%11.6f spd=%5.1fkm/h hdg=%5.1f° trueW=%5.1f° sat=%u hdop=%.1f\n",
+            gp.lat, gp.lon, gp.speedKmph, gp.courseDeg, simGps_.trueWindDeg(),
+            (unsigned)gp.satellites, gp.hdop);
+#else
         Serial.printf("[GPS ] lat=%10.6f lon=%11.6f spd=%5.1fkm/h hdg=%5.1f° sat=%u hdop=%.1f age=%lums\n",
             gp.lat, gp.lon, gp.speedKmph, gp.courseDeg,
             (unsigned)gp.satellites, gp.hdop, (unsigned long)gp.ageMs);
+#endif
     } else {
         Serial.printf("[GPS ] NO FIX  visible=%u  chars=%lu  badCRC=%lu\n",
             (unsigned)gps_.satsInView(),
@@ -194,7 +249,7 @@ void DroneApp::debugTick() {
 }
 
 void DroneApp::loraHbTick() {
-    const GpsPosition& gp = gps_.position();
+    const GpsPosition& gp = currentGps();
 
     // RC présent si au moins un canal renvoie une largeur valide
     // (RcReceiver renvoie 0 sur un canal après 100 ms sans impulsion).
