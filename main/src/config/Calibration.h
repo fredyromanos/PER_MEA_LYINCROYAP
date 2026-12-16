@@ -56,7 +56,51 @@ static constexpr uint16_t ESC_SLEW_US = 30;
 // wind direction is inferred from the smoothed GPS course once it has travelled
 // far enough for the track to be meaningful.
 static constexpr float WIND_OBS_DISTANCE_M  = 30.0f;  // min travel before estimate is valid
-static constexpr float WIND_OBS_SMOOTH_ALPHA = 0.1f;  // circular EMA factor for GPS course
+static constexpr float WIND_OBS_SMOOTH_ALPHA = 0.1f;
+// Rejet d'un saut de cap GPS trop important
+static constexpr float WIND_OBS_OUTLIER_REJECT_DEG = 60.0f;
+
+// Lissage adaptatif : rapide au début, plus lent ensuite
+static constexpr float   WIND_OBS_ALPHA_FAST   = 0.3f;
+static constexpr float   WIND_OBS_ALPHA_SLOW   = WIND_OBS_SMOOTH_ALPHA;
+static constexpr uint8_t WIND_OBS_FAST_SAMPLES = 5;
+
+// Stabilité du cap avant validation du vent
+static constexpr float   WIND_OBS_COURSE_STABILITY_DEG = 10.0f;
+static constexpr uint8_t WIND_OBS_MIN_STABLE_SAMPLES   = 5;
+
+// Si plusieurs valeurs aberrantes arrivent à la suite,
+// on considère que le bateau a réellement changé de trajectoire
+static constexpr uint8_t WIND_OBS_RESEED_OUTLIERS = 3;
+
+// Nombre minimum de vrais échantillons GPS avant validation
+static constexpr uint8_t WIND_OBS_MIN_SAMPLES = 10;
+
+// Temps maximum autorisé pour réussir l'observation du vent
+static constexpr uint32_t WIND_OBS_TIMEOUT_MS = 180000;
+// ---- GPS course / heading validation ----
+
+// En dessous de cette vitesse, le courseDeg GPS est considéré trop bruité.
+static constexpr float GPS_COURSE_MIN_SPEED_KMPH = 1.0f;
+
+// Pour commencer à faire confiance au cap GPS,
+// on demande une vitesse un peu plus élevée.
+static constexpr float HEADING_SPEED_ON_KMPH = 1.5f;
+
+// Nombre de nouveaux échantillons GPS consécutifs nécessaires
+// avant de déclarer le cap comme fiable.
+static constexpr uint8_t HEADING_CONFIRM_SAMPLES = 3;
+
+// Le GPS fonctionne environ à 1 Hz.
+// Au-delà de 1.5 s sans nouvelle mesure, l'échantillon est considéré en retard.
+static constexpr uint32_t HEADING_SAMPLE_GAP_MS = 1500;
+
+// Si les échantillons disparaissent momentanément,
+// on conserve le dernier bon cap pendant 2 secondes.
+static constexpr uint32_t HEADING_HOLD_MS = 2000;
+
+// Temps maximal pour essayer d'acquérir un cap GPS fiable.
+static constexpr uint32_t HEADING_ACQUIRE_TIMEOUT_MS = 60000;  // circular EMA factor for GPS course
 static constexpr float AUTO_PROP_MIN_SPEED_KMPH = 0.8f;
 static constexpr float AUTO_PROP_TARGET_SPEED_KMPH = 2.0f;
 static constexpr float AUTO_PROP_STOP_RADIUS_M = 15.0f;

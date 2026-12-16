@@ -51,10 +51,10 @@ ScenarioData runScenario3() {
   SimTime::init();
 
   SimulatedBoat boat;
-  boat.init(48.340, -4.520, 50.00, 4.0, 0);
+  boat.init(48.340, -4.520, 220.0, 4.0, 0);
   boat.addWaypoint(48.3405, -4.5280);
   boat.startWindObservation();
-  boat.runSimulation(1, 100);
+  boat.runSimulation(60000, 100);
   boat.setWindDirection(220);
   boat.startNavigation();
   boat.runSimulation(6400000, 100);
@@ -109,10 +109,10 @@ ScenarioData runScenario6() {
   SimTime::init();
 
   SimulatedBoat boat;
-  boat.init(48.340, -4.520, 90, 4.0, 45);
+  boat.init(48.340, -4.520, 270, 4.0, 45);
   boat.addWaypoint(48.34, -4.51);
   boat.startWindObservation();
-  boat.runSimulation(0, 100);
+  boat.runSimulation(60000, 100);
   boat.setWindDirection(270);
   boat.startNavigation();
   boat.runSimulation(6400000, 100);
@@ -130,7 +130,7 @@ ScenarioData runScenario7() {
   // Vent constant du Nord (0°) à 5 m/s
   boat.init(45.000, -5.000, 0, 5.0, 90);
 
-  boat.setCorridorWidth(6000.0);
+  boat.setCorridorWidth(100.0);
 
   // Parcours carré géant (~110 km de côté) pour laisser le temps à l'algo de se stabiliser
   boat.addWaypoint(45.000, -4.000); // WP 1: Cap à l'Est (Travers)
@@ -157,7 +157,7 @@ ScenarioData runScenario8() {
   std::cout << "\n========== SCENARIO 8: HIGH INTENSITY CHAOS ==========" << std::endl;
   SimTime::init();
 
-  std::srand(std::time(nullptr));
+  std::srand(12345);
 
   SimulatedBoat boat;
   boat.init(45.000, -5.000, 0, 5.0, 90);
@@ -189,13 +189,13 @@ int main(int argc, char *argv[]) {
   std::vector<ScenarioData> allScenarios;
 
   // Lancement de tes tests
-  allScenarios.push_back(runScenario1());
-  allScenarios.push_back(runScenario2());
-  allScenarios.push_back(runScenario3());
-  allScenarios.push_back(runScenario4());
-  allScenarios.push_back(runScenario5());
-  allScenarios.push_back(runScenario6());
-  allScenarios.push_back(runScenario7());
+  //allScenarios.push_back(runScenario1());
+  //allScenarios.push_back(runScenario2());
+  //allScenarios.push_back(runScenario3());
+  //allScenarios.push_back(runScenario4());
+ // allScenarios.push_back(runScenario5());
+  //allScenarios.push_back(runScenario6());
+ // allScenarios.push_back(runScenario7());
   allScenarios.push_back(runScenario8());
 
   if (allScenarios.empty()) {

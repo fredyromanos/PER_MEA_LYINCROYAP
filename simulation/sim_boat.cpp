@@ -129,7 +129,7 @@ void SimulatedBoat::stopNavigation() {
   std::cout << "[BOAT] Navigation stopped" << std::endl;
 }
 
-void SimulatedBoat::updateNavigationLogic() {
+void SimulatedBoat::updateNavigationLogic(unsigned long dt_ms) {
   const SimBoatState &state = environment.getState();
   const SimSensorState &sensor = environment.getSensorState();
 
@@ -192,7 +192,8 @@ void SimulatedBoat::updateNavigationLogic() {
         sensor.longitude,
         wpt.lat,
         wpt.lng,
-        corridorWidth);
+        corridorWidth,
+        static_cast<double>(dt_ms) / 1000.0);
 
     sailAngle = r.sailAngle;
     rudderAngle = r.rudderAngle;
@@ -217,15 +218,58 @@ void SimulatedBoat::updateNavigationLogic() {
       environment.setNavMode(2);
     }
 
-    if (r.logMessage && state.time % 10000 < 100) {
+    if (r.logMessage && state.time % 3600000 < 100) {
+      double debugEffectiveWind =
+       nav_normalizeAngle(windDirection + navState.windOffsetDeg);
+
+      double debugTargetPhase1 =
+        nav_normalizeAngle(
+        windDirection -
+        navState.downwindSide * NAV_UPWIND_FORBIDDEN_ANGLE_DEG);
+      
+      double debugPhaseError =
+         std::abs(nav_relativeAngle(sensor.heading, debugTargetPhase1));
       std::cout << "[NAV-REAL] " << r.logMessage << " | dist=" << (int)distance
                 << "m | sail=" << clampedSail << " | rudder=" << clampedRudder
-                << " (raw=" << r.rudderAngle << ")" << std::endl;
+                << " (raw=" << r.rudderAngle << ")"
+                << " | windOffset=" << navState.windOffsetDeg
+                << " | trim=" << navState.rudderTrimDeg
+                << " | effectiveWind=" << debugEffectiveWind
+                << nav_normalizeAngle(windDirection + navState.windOffsetDeg)
+                << " | phase=" << navState.empannagePhase
+                << " | downwindSide=" << navState.downwindSide
+                << " | targetPhase1=" << debugTargetPhase1
+                << " | empannageWind=" << windDirection
+                << " | targetPhase1=" << debugTargetPhase1
+                << " | phaseError=" << debugPhaseError
+                << std::endl; 
     }
 
     if (r.waypointReached) {
       if (currentWaypointId < (int)waypoints.size() - 1) {
         currentWaypointId++;
+        const Waypoint &nextWpt = waypoints[currentWaypointId];
+
+double nextDistance, nextHeading;
+computePathFromPosition(
+    sensor.latitude,
+    sensor.longitude,
+    nextWpt.lat,
+    nextWpt.lng,
+    nextDistance,
+    nextHeading);
+
+std::cout << "\n[DEBUG WP TRANSITION]"
+          << " newWP=" << currentWaypointId
+          << " | boatHeading=" << sensor.heading
+          << " deg"
+          << " | nextWptHeading=" << nextHeading
+          << " deg"
+          << " | distance=" << nextDistance
+          << " m"
+          << " | wind=" << windDirection
+          << " deg"
+          << std::endl;
         std::cout << "[NAV-REAL] Waypoint " << (currentWaypointId - 1)
                   << " reached! Moving to waypoint " << currentWaypointId
                   << std::endl;
@@ -266,7 +310,7 @@ void SimulatedBoat::stepSimulation(unsigned long dt_ms) {
     corridorWidth = 100.0 + (5900.0 * windChaos * (std::abs(diff) / 100.0));
   }
 
-  updateNavigationLogic();
+  updateNavigationLogic(dt_ms);
   environment.update(dt_ms);
 }
 
@@ -281,7 +325,7 @@ void SimulatedBoat::runSimulation(unsigned long duration_ms,
     stepCount++;
 
     // Afficher le statut toutes les 10 secondes simulées
-    if (stepCount % (10000 / timeStep_ms) == 0) {
+    if (stepCount % (3600000 / timeStep_ms) == 0) {
       printStatus();
     }
 

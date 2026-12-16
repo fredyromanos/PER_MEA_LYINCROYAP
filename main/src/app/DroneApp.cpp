@@ -110,7 +110,7 @@ void DroneApp::controlTick(uint32_t nowMs) {
         // Wind-observation maneuver: sail a fixed tack and infer wind from GPS track
         manual_.reset();
         lastTargetActive_ = false;
-        lastCommand_ = autoCtrl_.observeWind(gps_.position());
+        lastCommand_ = autoCtrl_.observeWind(gps_.position(), nowMs);
         if (autoCtrl_.windObsComplete()) {
             windDeg_       = autoCtrl_.observedWindDeg();
             windValid_     = true;
@@ -121,7 +121,7 @@ void DroneApp::controlTick(uint32_t nowMs) {
         manual_.reset();
         lastTargetActive_ = mission_.update(gps_.position(), lastTarget_);
         if (lastTargetActive_ && windValid_) {
-            lastCommand_ = autoCtrl_.compute(windDeg_, gps_.position(), lastTarget_);
+            lastCommand_ = autoCtrl_.compute(windDeg_, gps_.position(), lastTarget_, nowMs);
         } else {
             // No active target, or wind not yet known → hold safe neutral
             autoCtrl_.reset();

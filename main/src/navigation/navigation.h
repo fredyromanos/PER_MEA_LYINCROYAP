@@ -589,6 +589,15 @@ static const double NAV_DOWNWIND_FORBIDDEN_ANGLE_DEG = 20.0;
 static const double NAV_RUDDER_STEP_DEG = 5.0;
 static const double NAV_SAIL_RIGHT_DEG = 10.0;
 static const double NAV_SAIL_LEFT_DEG = -10.0;
+static const double NAV_WATCHDOG_PHASE_TIMEOUT_S = 120.0;
+static const double NAV_WATCHDOG_NO_PROGRESS_S   = 300.0;
+static const double NAV_WATCHDOG_PROGRESS_M      = 5.0;
+static const double NAV_DEFAULT_DT_S             = 0.1;
+static const bool NAV_ENABLE_RUDDER_TRIM = true;
+
+static const double NAV_TRIM_GAIN_PER_S = 0.02;
+static const double NAV_TRIM_MAX_DEG = 40.0;
+static const double NAV_TRIM_ERROR_WINDOW_DEG = 30.0;
 
 inline double nav_relativeAngle(double referenceDeg, double targetDeg) {
   double relativeDeg = targetDeg - referenceDeg;
@@ -769,6 +778,8 @@ struct NavResult {
   bool windAcquired;
   double acquiredWindDir;
   bool waypointReached;
+  bool headingTracked;
+  double headingErrorDeg;
 };
 
 struct NavCorridor {
@@ -788,14 +799,27 @@ enum NavEmpannagePhase {
 
 struct NavState {
   NavCorridor corridor;
+
   int upwindSide;
   int downwindSide;
+
   NavEmpannagePhase empannagePhase;
   int empannageTargetSide;
-  // Suivi adaptatif des bascules de vent via la liaison mécanique 2:1
+
+  // Ton adaptation actuelle du vent
   double windOffsetDeg;
   bool lastPoseValid;
   double lastBoatHeadingDeg;
+    // Correction mécanique apprise du safran
+  double rudderTrimDeg;
+
+  // Watchdog des manoeuvres
+  NavEmpannagePhase watchedPhase;
+  double phaseTimeS;
+
+  // Surveillance de la progression vers le waypoint
+  double bestDistanceM;
+  double noProgressS;
 };
 
 inline void nav_resetCorridor(NavState &state) { state.corridor = {}; }
@@ -803,18 +827,29 @@ inline void nav_resetCorridor(NavState &state) { state.corridor = {}; }
 // Réinitialise uniquement le segment courant (conserve l'adaptation au vent)
 inline void nav_resetLegState(NavState &state) {
   nav_resetCorridor(state);
+
   state.upwindSide = 0;
   state.downwindSide = 0;
   state.empannagePhase = NAV_EMPANNAGE_AUCUN;
   state.empannageTargetSide = 0;
+
+  // Watchdog
+  state.watchedPhase = NAV_EMPANNAGE_AUCUN;
+  state.phaseTimeS = 0.0;
+  state.bestDistanceM = 0.0;
+  state.noProgressS = 0.0;
 }
 
 // Réinitialisation complète au démarrage d'une mission
 inline void nav_resetState(NavState &state) {
   nav_resetLegState(state);
   state.windOffsetDeg = 0.0;
+  state.rudderTrimDeg = 0.0;
   state.lastPoseValid = false;
   state.lastBoatHeadingDeg = 0.0;
+}
+inline void nav_resetTrim(NavState &state) {
+  state.rudderTrimDeg = 0.0;
 }
 
 inline bool nav_hasCorridor(double boatLatDeg, double boatLngDeg,
@@ -858,6 +893,8 @@ inline void nav_applyTargetHeading(NavResult &result, double boatHeadingDeg,
   result.sailAngle =
       (relativeWindDeg < 0) ? NAV_SAIL_LEFT_DEG : NAV_SAIL_RIGHT_DEG;
   result.rudderAngle = nav_clampRudder(static_cast<float>(-headingErrorDeg * rudderGain));
+  result.headingTracked = true;
+  result.headingErrorDeg = headingErrorDeg;
   result.sendInterval = sendInterval;
   result.mode = mode;
   result.logMessage = logMessage;
@@ -903,10 +940,14 @@ inline void nav_startAvoidEmpannage(NavResult &result, NavState &state,
                          NAV_DIRECT_RUDDER_GAIN, "avoid-gybe", logMessage, 300);
 }
 
-inline void nav_handleEmpannageLoop(NavResult &result, NavState &state,
-                                    double boatHeadingDeg,
-                                    double windDirectionDeg,
-                                    double oppositeWind, double relativeWind) {
+inline void nav_handleEmpannageLoop(
+    NavResult &result,
+    NavState &state,
+    double boatHeadingDeg,
+    double windDirectionDeg,
+    double oppositeWind,
+    double relativeWind,
+    bool phaseTimedOut = false) {
   double targetHeading;
   double gain = NAV_DIRECT_RUDDER_GAIN;
   const char *mode = "avoid-gybe";
@@ -915,7 +956,8 @@ inline void nav_handleEmpannageLoop(NavResult &result, NavState &state,
   if (state.empannagePhase == NAV_EMPANNAGE_ALLER_LIMITE_UPWIND) {
     targetHeading = nav_normalizeAngle(
         windDirectionDeg - state.downwindSide * NAV_UPWIND_FORBIDDEN_ANGLE_DEG);
-    if (std::abs(nav_relativeAngle(boatHeadingDeg, targetHeading)) < 10.0) {
+    if (std::abs(nav_relativeAngle(boatHeadingDeg, targetHeading)) < 10.0 ||
+    phaseTimedOut) {
       state.empannagePhase = NAV_EMPANNAGE_CROISER_AXE_UPWIND;
     }
   } else if (state.empannagePhase == NAV_EMPANNAGE_CROISER_AXE_UPWIND) {
@@ -926,7 +968,8 @@ inline void nav_handleEmpannageLoop(NavResult &result, NavState &state,
     logMessage = "VDB: downwind loop crosses upwind axis";
     // Attendre que le bateau ait réellement franchi le lit du vent ET rejoint
     // son nouveau cap de près (à 12° près) avant d'abattre en Phase 3.
-    if (std::abs(nav_relativeAngle(boatHeadingDeg, targetHeading)) < 12.0) {
+    if (std::abs(nav_relativeAngle(boatHeadingDeg, targetHeading)) < 12.0 ||
+        phaseTimedOut ) {
       state.downwindSide = state.empannageTargetSide;
       state.empannagePhase = NAV_EMPANNAGE_REVENIR_LIMITE_DOWNWIND;
     }
@@ -935,7 +978,8 @@ inline void nav_handleEmpannageLoop(NavResult &result, NavState &state,
         oppositeWind +
         state.empannageTargetSide * NAV_DOWNWIND_FORBIDDEN_ANGLE_DEG);
     // Attendre que le bateau soit revenu près de la limite vent arrière (à 15° près)
-    if (std::abs(nav_relativeAngle(boatHeadingDeg, targetHeading)) < 15.0) {
+    if (std::abs(nav_relativeAngle(boatHeadingDeg, targetHeading)) < 15.0 ||
+       phaseTimedOut) {
       state.downwindSide = state.empannageTargetSide;
       state.empannagePhase = NAV_EMPANNAGE_AUCUN;
     }
@@ -983,12 +1027,13 @@ inline void nav_handleForbiddenZone(NavResult &result, NavState &state,
                          gain, mode, logMessage, sendInterval);
 }
 
-inline void nav_handleDownwindZigzag(NavResult &result, NavState &state,
+inline bool nav_handleDownwindZigzag(NavResult &result, NavState &state,
                                      double boatHeadingDeg, double boatLatDeg,
                                      double boatLngDeg, double windDirectionDeg,
                                      double oppositeWind,
                                      double waypointHeadingDeg,
-                                     double relativeWind, bool hasCorridor,
+                                     double relativeWind,double empannageWindDir,
+                                     double empannageRelativeWind, bool hasCorridor,
                                      double corridorHalfWidthM) {
   if (state.downwindSide == 0) {
     int currentSide =
@@ -1006,15 +1051,18 @@ inline void nav_handleDownwindZigzag(NavResult &result, NavState &state,
                                    state.downwindSide);
   }
   if (desiredSide != state.downwindSide) {
-    nav_startAvoidEmpannage(result, state, boatHeadingDeg, windDirectionDeg,
-                            relativeWind, desiredSide,
-                            "Avoid empannage: loop around through upwind");
-    return;
+  nav_startAvoidEmpannage(result, state, boatHeadingDeg,
+                          empannageWindDir,
+                          empannageRelativeWind,
+                          desiredSide,
+                          "Avoid empannage: loop around through upwind");
+  return true;
   }
 
   nav_handleForbiddenZone(result, state, boatHeadingDeg, boatLatDeg, boatLngDeg,
                           oppositeWind, waypointHeadingDeg, relativeWind, false,
                           corridorHalfWidthM, false, true);
+  return false;                        
 }
 
 inline void nav_handleLoferAbattre(NavResult &result, double relativeWind,
@@ -1063,7 +1111,7 @@ inline NavResult nav_handleNavigationWithState(
     float currentRudderAngle, double waypointReachedDistanceM,
     double boatLatDeg = 0.0, double boatLngDeg = 0.0,
     double waypointLatDeg = 0.0, double waypointLngDeg = 0.0,
-    double corridorHalfWidthM = 0.0) {
+    double corridorHalfWidthM = 0.0, double dtS = NAV_DEFAULT_DT_S) {
   NavResult result = {};
   result.sailAngle = currentSailAngle;
   result.rudderAngle = currentRudderAngle;
@@ -1101,11 +1149,15 @@ inline NavResult nav_handleNavigationWithState(
   double relativeWpt = nav_relativeAngle(boatHeadingDeg, waypointHeadingDeg);
 
   float prevRudderCorrection =
-      nav_rudderCorrection(currentRudderAngle, relativeWind);
+       nav_rudderCorrection(
+            currentRudderAngle -
+               static_cast<float>(state.rudderTrimDeg),
+            relativeWind);
 
   // Adaptation de l'estimation de vent : si la correction de safran précédente
   // n'arrive pas à faire tourner le bateau dans le sens demandé (ou qu'un biais
   // persiste), la liaison mécanique 2:1 révèle une bascule du vent réel.
+  bool windOffsetAdjustedThisStep = false;
   if (state.lastPoseValid) {
     double actualTurnDeg =
         nav_relativeAngle(state.lastBoatHeadingDeg, boatHeadingDeg);
@@ -1114,7 +1166,8 @@ inline NavResult nav_handleNavigationWithState(
         (std::abs(prevRudderCorrection) > 8.0f) &&
         ((prevRudderCorrection > 0.0f && actualTurnDeg >= -0.05) ||
          (prevRudderCorrection < 0.0f && actualTurnDeg <= 0.05));
-    if (turnOpposedByWind) {
+    if ( turnOpposedByWind) {
+      windOffsetAdjustedThisStep = true;
       state.windOffsetDeg = nav_relativeAngle(
           0.0, state.windOffsetDeg + 0.08 * static_cast<double>(prevRudderCorrection));
       effectiveWindDir =
@@ -1125,6 +1178,54 @@ inline NavResult nav_handleNavigationWithState(
   }
   state.lastBoatHeadingDeg = boatHeadingDeg;
   state.lastPoseValid = true;
+  // ======================================================
+// WATCHDOG DES MANOEUVRES
+// ======================================================
+
+// Temps passé dans la phase actuelle d'empannage
+if (state.empannagePhase != state.watchedPhase) {
+  state.watchedPhase = state.empannagePhase;
+  state.phaseTimeS = 0.0;
+} else {
+  state.phaseTimeS += dtS;
+}
+
+const bool phaseTimedOut =
+    state.empannagePhase != NAV_EMPANNAGE_AUCUN &&
+    state.phaseTimeS > NAV_WATCHDOG_PHASE_TIMEOUT_S;
+
+
+// Vérifie si le bateau progresse réellement vers le waypoint
+if (state.bestDistanceM <= 0.0 ||
+    waypointDistanceM <
+        state.bestDistanceM - NAV_WATCHDOG_PROGRESS_M) {
+
+  state.bestDistanceM = waypointDistanceM;
+  state.noProgressS = 0.0;
+
+} else {
+  state.noProgressS += dtS;
+}
+
+bool noProgressReset = false;
+
+if (state.noProgressS > NAV_WATCHDOG_NO_PROGRESS_S) {
+
+  // On abandonne uniquement la manoeuvre actuelle.
+  // On conserve windOffsetDeg.
+  state.upwindSide = 0;
+  state.downwindSide = 0;
+  state.empannagePhase = NAV_EMPANNAGE_AUCUN;
+  state.empannageTargetSide = 0;
+
+  state.watchedPhase = NAV_EMPANNAGE_AUCUN;
+  state.phaseTimeS = 0.0;
+
+  state.bestDistanceM = waypointDistanceM;
+  state.noProgressS = 0.0;
+
+  noProgressReset = true;
+}
 
   bool waypointUpwind =
       std::abs(nav_relativeAngle(effectiveWindDir, waypointHeadingDeg)) <
@@ -1140,10 +1241,17 @@ inline NavResult nav_handleNavigationWithState(
   bool boatInUpwindCone =
       (state.upwindSide != 0) &&
       (std::abs(relativeWind) < (NAV_UPWIND_FORBIDDEN_ANGLE_DEG - 5.0));
-
-  if (state.empannagePhase != NAV_EMPANNAGE_AUCUN) {
-    nav_handleEmpannageLoop(result, state, boatHeadingDeg, effectiveWindDir,
-                             oppositeWind, relativeWind);
+  double empannageWindDir = windDirectionDeg;
+  double empannageOppositeWind = nav_oppositeAngle(empannageWindDir);
+  double empannageRelativeWind =
+    nav_relativeAngle(boatHeadingDeg, empannageWindDir);
+  bool empannageCommandUsed = false;
+  if (state.empannagePhase != NAV_EMPANNAGE_AUCUN) { empannageCommandUsed = true;
+    nav_handleEmpannageLoop(result, state, boatHeadingDeg,
+                           empannageWindDir,
+                           empannageOppositeWind,
+                           empannageRelativeWind,
+                           phaseTimedOut);
   } else if (waypointUpwind || directCrossesUpwind || boatInUpwindCone) {
     nav_handleForbiddenZone(result, state, boatHeadingDeg, boatLatDeg,
                             boatLngDeg, effectiveWindDir, waypointHeadingDeg,
@@ -1152,46 +1260,111 @@ inline NavResult nav_handleNavigationWithState(
   } else {
     state.upwindSide = 0; // Réinitialise le bord de près hors zone upwind
     if (waypointDownwind) {
-      nav_handleDownwindZigzag(result, state, boatHeadingDeg, boatLatDeg,
+       empannageCommandUsed =
+         nav_handleDownwindZigzag(result, state, boatHeadingDeg, boatLatDeg,
                                boatLngDeg, effectiveWindDir, oppositeWind,
-                               waypointHeadingDeg, relativeWind, hasCorridor,
-                               corridorHalfWidthM);
+                               waypointHeadingDeg, relativeWind,
+                               empannageWindDir, empannageRelativeWind,
+                               hasCorridor, corridorHalfWidthM);
     } else if (directCrossesDownwind) {
       if (state.downwindSide == 0) {
         state.downwindSide =
             nav_angleSide(nav_relativeAngle(oppositeWind, boatHeadingDeg));
       }
-      nav_startAvoidEmpannage(result, state, boatHeadingDeg, effectiveWindDir,
-                              relativeWind, -state.downwindSide,
-                              "Avoid empannage: direct path crosses downwind axis");
+      empannageCommandUsed = true;
+
+      nav_startAvoidEmpannage(result, state, boatHeadingDeg,
+                        empannageWindDir,
+                        empannageRelativeWind,
+                        -state.downwindSide,
+                        "Avoid empannage: direct path crosses downwind axis");
     } else if (std::abs(relativeWpt) <= NAV_DIRECT_DEAD_ZONE_DEG) {
       result.sailAngle =
           relativeWind < 0 ? NAV_SAIL_LEFT_DEG : NAV_SAIL_RIGHT_DEG;
       result.rudderAngle = 0;
       result.logMessage = "Direct: waypoint aligned";
+      result.headingTracked = true;
+      result.headingErrorDeg = relativeWpt;
     } else {
       nav_handleLoferAbattre(result, relativeWind, relativeWpt,
                              prevRudderCorrection,
                              nav_sameSign(relativeWind, relativeWpt));
     }
   }
+  if (noProgressReset) {
+  result.logMessage = "Watchdog: no progress, manoeuvre reset";
+  }
+  double rudderRelativeWind =
+    empannageCommandUsed ? empannageRelativeWind : relativeWind;
+  // Apprentissage du rudder trim
+  if (NAV_ENABLE_RUDDER_TRIM &&
+    !windOffsetAdjustedThisStep &&
+    result.headingTracked &&
+    dtS > 0.0 &&
+    std::abs(result.headingErrorDeg) <
+        NAV_TRIM_ERROR_WINDOW_DEG) {
 
-  result.rudderAngle = nav_rudderCommand(result.rudderAngle, relativeWind);
+   state.rudderTrimDeg -=
+      NAV_TRIM_GAIN_PER_S *
+      result.headingErrorDeg *
+      dtS;
+
+   if (state.rudderTrimDeg > NAV_TRIM_MAX_DEG)
+    state.rudderTrimDeg = NAV_TRIM_MAX_DEG;
+
+   if (state.rudderTrimDeg < -NAV_TRIM_MAX_DEG)
+    state.rudderTrimDeg = -NAV_TRIM_MAX_DEG;
+  }
+
+  result.rudderAngle =
+      nav_rudderCommand(result.rudderAngle, rudderRelativeWind);
+
+// Ajouter le trim appris
+  if (NAV_ENABLE_RUDDER_TRIM) {
+    result.rudderAngle +=
+       static_cast<float>(state.rudderTrimDeg);
+  }
+
+// Limite finale servo
+  if (result.rudderAngle > NAV_RUDDER_COMMAND_LIMIT_DEG)
+    result.rudderAngle = NAV_RUDDER_COMMAND_LIMIT_DEG;
+
+  if (result.rudderAngle < -NAV_RUDDER_COMMAND_LIMIT_DEG)
+    result.rudderAngle = -NAV_RUDDER_COMMAND_LIMIT_DEG;
+
   return result;
-}
+  }
 
-inline NavResult nav_handleNavigation(
-    double boatHeadingDeg, double waypointHeadingDeg, double waypointDistanceM,
-    double windDirectionDeg, float currentSailAngle, float currentRudderAngle,
-    double waypointReachedDistanceM, double boatLatDeg = 0.0,
-    double boatLngDeg = 0.0, double waypointLatDeg = 0.0,
-    double waypointLngDeg = 0.0, double corridorHalfWidthM = 0.0) {
-  static NavState state = {};
-  return nav_handleNavigationWithState(
-      state, boatHeadingDeg, waypointHeadingDeg, waypointDistanceM,
-      windDirectionDeg, currentSailAngle, currentRudderAngle,
-      waypointReachedDistanceM, boatLatDeg, boatLngDeg, waypointLatDeg,
-      waypointLngDeg, corridorHalfWidthM);
+  inline NavResult nav_handleNavigation(
+     double boatHeadingDeg,
+     double waypointHeadingDeg,
+     double waypointDistanceM,
+     double windDirectionDeg,
+     float currentSailAngle,
+     float currentRudderAngle,
+     double waypointReachedDistanceM,
+     double boatLatDeg = 0.0,
+     double boatLngDeg = 0.0,
+     double waypointLatDeg = 0.0,
+     double waypointLngDeg = 0.0,
+     double corridorHalfWidthM = 0.0) {
+
+   static NavState state = {};
+
+   return nav_handleNavigationWithState(
+      state,
+      boatHeadingDeg,
+      waypointHeadingDeg,
+      waypointDistanceM,
+      windDirectionDeg,
+      currentSailAngle,
+      currentRudderAngle,
+      waypointReachedDistanceM,
+      boatLatDeg,
+      boatLngDeg,
+      waypointLatDeg,
+      waypointLngDeg,
+      corridorHalfWidthM);
 }
 
 #endif // NAVIGATION_H
